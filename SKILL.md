@@ -13,7 +13,7 @@ examples_en:
   - "Build a trustworthy ranking of EV sedans priced 15-20万"
   - "Compare crash test scores and battery specs of these two cars"
   - "Verify a model's official class and guide price"
-version: 10.77.2
+version: 10.78.0
 author: "nanbatiannanbatian"
 ---
 
@@ -438,6 +438,7 @@ python3 pipeline.py --category <categories/下的配置ID> \
 ### 二、证据采集与数据治理
 - **【铁律】联网优先**：出榜数据闭环——先联网找全量最新信息 → 本地表仅作缓存/交叉核验 → 缺口补采，全程不问用户；时效问题必须先联网；`filings_board.STALE_DAYS=3` 超期注入"缓存快照·不可当截止今天事实"告警。
 - **【能力】内建证据采集 `research/` 自包含**：随包发布，`researcher.py --list-sites` 独立可跑；是站点画像+检索词+广告降权+博主评分工具，非私有 API 爬虫；视频/评论只作参考不进 8 维分。
+- **【能力】社媒线索发现 `social_signals.py`（v10.78.0，借鉴 last30days 方法不搬代码）**：`python3 -m modules.research.social_signals --models "…" --platforms bilibili,zhihu,xiaohongshu --window 30 --out …`，把 B 站按发布时间的新帖与 `site:` 摘要收成可追溯线索表（platform/url/date/author/engagement）。**互动量只做平台内排序（播放/点赞不可比，不混排），窗口与热度解耦**：实测播放 35974 的 9 月旧帖不进窗、139 播放的 11 月新帖进窗。缺日期/无 url 一律不进窗/丢弃。模块**不写事实库、不填 direction/weight**，人工核原文后由 `to_experience_entry()` 出草案再决定是否入库；UGC 不进分铁律不变（`bug_regression.py::t172` 守）。
 - **【能力】四维体验证据**：智驾/操控/车机/三电按来源分级加权，每维封顶 ±1.5，写 `experience_adjust` 审计；无证据不插补；拆车只作置信因子不打分。
 - **【能力】事实库全字段映射**：`facts_sync.py` 11 字段映射+来源收进 `_source`，手工核验值不被覆盖；弗迪电芯代际按事实标注不盲从口径。
 
@@ -491,9 +492,3 @@ python3 pipeline.py --category <categories/下的配置ID> \
 三份参考文档均随发布包携带、可离线查阅；源码树与 GitHub 仓库有完整版。
 
 > **frontmatter 说明**：`name` + `description` 是官方必填（决定 skill 何时触发）；`display_name*` / `description_zh|en` / `examples*` / `version` / `author` 是 WorkBuddy 技能市场的展示扩展（本机全部 WorkBuddy skill 及 cb_teams 官方 skill-creator 的 plugin.json 均使用），不要按 Anthropic 参考校验器的白名单删掉——那是 Claude 生态的严格子集，WorkBuddy 生态的宽松校验器（`cb_teams_marketplace/.../quick_validate.py`）已通过。
-
-
-
-
-
-

@@ -48,17 +48,24 @@ def _session() -> requests.Session:
     return s
 
 
-def search(model: str, keyword: str, page: int = 1) -> list[dict]:
+def search(model: str, keyword: str, page: int = 1, order: str | None = None) -> list[dict]:
+    """order='pubdate' 按发布时间取最新（近 N 天线索发现用）；None 保持默认综合排序。"""
     s = _session()
+    params = {"search_type": "video",
+              "keyword": f"{model} {keyword}", "page": page}
+    if order:
+        params["order"] = order
     r = s.get("https://api.bilibili.com/x/web-interface/search/type",
-              params={"search_type": "video",
-                      "keyword": f"{model} {keyword}", "page": page},
+              params=params,
               timeout=20)
     j = r.json()
     out = []
     for v in (j.get("data") or {}).get("result") or []:
+        bvid = v.get("bvid")
         out.append({
-            "bvid": v.get("bvid"), "title": re.sub("<[^>]+>", "", v.get("title") or ""),
+            "bvid": bvid,
+            "url": f"https://www.bilibili.com/video/{bvid}" if bvid else "",
+            "title": re.sub("<[^>]+>", "", v.get("title") or ""),
             "author": v.get("author"), "mid": v.get("mid"),
             "play": v.get("play"),
             "duration": v.get("duration"), "pubdate": v.get("pubdate"),

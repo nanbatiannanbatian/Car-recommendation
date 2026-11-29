@@ -192,6 +192,7 @@ CASES = [
     ("BUG-169", "产品力口径混进了「钱」的维度:拆维后产品力总榜只剔性价比得9维(含holding_cost),与「持有成本不进产品力」及性价比pf的8维(PROD_DIMS)自相矛盾,保值率高的车在「产品强不强」白拿分→产品力统一8维(剔value+holding_cost),总榜/名次带/徽标/逐配置power_score同一把尺,文案不再写死7/8/9维", "v10.74.8"),
     ("BUG-170", "查排行榜没有统一入口:每次问某车卖得怎样/某价位有哪些车都要重新联网翻四张销量榜,慢且不可复现,月份还可能拿错(接口对未发布月份静默回退)→新增 sales_index 全车型索引(最近已发布月×车型×能源类型),缓存优先、核对 months 元信息、过期月自动删", "v10.74.9"),
     ("BUG-171", "跨能源页把不可比的名次当结论:统一8维的分数刻度在不同能源上并不等价,却排成一列,读者当「谁更强」→出「选能源版」:只留11项用车条件+能源形式适配,删掉跨能源打分榜/三档/子榜/产品力/三榜/稳健性,具体车型引导去看单能源榜,且不点名最强车型", "v10.75.1"),
+    ("BUG-172", "社媒热度混进打分:last30days式互动量/AI综述若直接进8维分会把热度当产品力,且缺日期的旧帖冒充近30天、跨平台播放量与点赞数混排→模块只做人工确认队列:窗口外/缺日期不进、互动量平台内排序不跨平台、机器不写事实库/不改direction-weight", "v10.78.0"),
 ]
 
 
@@ -5980,6 +5981,62 @@ def t171():
     return "选能源版：条件+形式适配+单榜导航，无跨能源名次、无最强车点名"
 
 
+def t172():
+    """BUG-172：社媒热度不得混进打分（v10.78.0）。
+
+    用户 2026-11-29 拍板借鉴 last30days-skill 的方法（近 30 天 + 互动量 +
+    来源可追溯），但绝不能搬它的 AI judge 与热度打分：本项目 UGC 舆情不进分、
+    同输入必同输出。修法：新增 research/social_signals.py 只做**人工确认队列**。
+    锁死四条：①窗口外/缺日期不进窗（不猜日期）；②互动量只平台内排序（播放量
+    与点赞不可比）；③模块不写 experience_facts/thirdparty_tests、direction/weight
+    留空；④反向注入——篡改任一约束都必须被拒。
+    """
+    import datetime as _dt
+    from modules.research import social_signals as SS
+    src = _read("modules/research/social_signals.py")
+    assert "experience_facts.json" not in src, "机器初筛模块不得直接写体验事实库"
+    assert "thirdparty_tests.json" not in src, "机器初筛模块不得直接写第三方实测库"
+    assert '"direction": None' in src and '"weight": None' in src, "草案不得预填方向/权重"
+    today = _dt.date(2026, 11, 29)
+    base = {"title": "G6 城区NOA 实测", "url": "https://www.bilibili.com/video/BV1",
+            "author": "UP", "play": 12345, "pubdate": "2026-11-20"}
+    sig = SS.normalize_signal(base, "bilibili", "小鹏G6", today)
+    assert sig["in_window"] and sig["engagement"] == 12345
+    # ① 窗口外 / 缺日期不进窗
+    assert SS.within_window(SS.parse_pubdate("2026-10-01"), today, 30) is False, "超窗未被过滤"
+    assert SS.within_window(SS.parse_pubdate(None), today, 30) is False, "缺日期不得进窗"
+    assert not SS.normalize_signal({"title": "无链接"}, "bilibili", "x", today), "无来源条目应丢弃"
+    # ② 互动量平台内排序，跨平台不混排
+    ranked = SS.rank_signals([dict(sig, platform="zhihu", engagement=999), sig])
+    assert [x["platform"] for x in ranked] == ["bilibili", "zhihu"], "跨平台混排（播放/点赞不可比）"
+    assert ranked[1]["platform_rank"] == 1 and sig["engagement"] == 12345, "平台内未按互动量排序"
+    # ③ 草案不进分：字段留空、状态未确认
+    draft = SS.to_experience_entry(sig, "城区NOA 实测通过率 95.6%", "adas")
+    assert draft and draft["direction"] is None and draft["weight"] is None
+    assert sig["confirmed"] is False and draft["kind"] == "social_signal_candidate"
+    # ④ 反向注入：篡改来源/窗口/长度必须被拒（证明约束是代码而非固定输出）
+    assert SS.to_experience_entry(dict(sig, url=""), "足够长度的结论文字", "adas") is None
+    assert SS.to_experience_entry(dict(sig, in_window=False), "足够长度的结论文字", "adas") is None
+    assert SS.to_experience_entry(sig, "太短", "adas") is None
+    assert SS.to_experience_entry(sig, "足够长度的结论文字", "nonexistent_dim") is None
+    # ⑤ 真实坑（2026-11-29 实测）：按 order=pubdate 取回的 5 条里，播放 35974 的
+    # 反而是 2026-09-03 旧帖，窗内只有 2026-11-04 的 139 播放 —— 窗口与排序必须解耦，
+    # 不能"高互动"当"新近"。采集层必须生成可核 url（bvid 拼接），否则被来源校验全丢。
+    bf_src = _read("modules/research/fetch_bili.py")
+    assert 'params["order"] = order' in bf_src, "B站采集缺按发布时间排序参数（近30天取不到新帖）"
+    assert 'https://www.bilibili.com/video/' in bf_src, "B站结果缺标准url，会被来源校验丢弃"
+    assert 'order="pubdate"' in src, "社媒线索发现未用发布时间排序"
+    hot_old = SS.normalize_signal(
+        dict(base, pubdate="2026-09-03", play=35974), "bilibili", "小鹏G6", today)
+    fresh_cold = SS.normalize_signal(
+        dict(base, pubdate="2026-11-04", play=139), "bilibili", "小鹏G6", today)
+    assert not hot_old["in_window"] and fresh_cold["in_window"], "窗口未与热度解耦"
+    assert hot_old["engagement"] > fresh_cold["engagement"], "探针输入被破坏"
+    kept = SS.build_report([hot_old, fresh_cold], today, 30)
+    assert kept["in_window_count"] == 1 and len(kept["signals"]) == 2, "窗内数统计错误"
+    return "社媒线索只做确认队列：超窗/缺日期过滤、平台内排序、方向权重留空、草案不落库；热度≠新近"
+
+
 def t167():
     """BUG-167：插补标记只做了主榜总分构成（v10.74.6）。
 
@@ -6623,7 +6680,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172]
 
 
 def run():
