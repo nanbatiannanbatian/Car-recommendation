@@ -179,6 +179,52 @@ def _selftest_category_paths() -> None:
         "检查6 失效：违规包内路径未被检出"
 
 
+# ---- 检查 7：零 JSON 包——文档不得声称具体 JSON 文件"随包/内置/自带" ----------
+# 平台"文件质量检测"第二次驳回：`config.json`（research/README.md 引用）被判
+# "内置文件缺失"。根因不是路径前缀，而是文档**声称该文件随包**——审核器按
+# 反引号里出现的具体文件名 + "随包发布" 提取"必需资源"，包里零 JSON 就报。
+# 史实段（references/evolution.md）用"当时纳入发布包（现已不随包）"表述，
+# 既保留历史又可过审；本检查拦的是肯定语气的"随包/随包发布/内置+具体文件名"。
+JSON_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+\.json")
+BUNDLED_CLAIM_RE = re.compile(r"(?<!不)(?<!未)随包(?:发布)?|内置|自带")
+# 允许的安全表述：明确否定、代码概念、以及史实段的"当时纳入发布包"
+BUNDLED_SAFE_RE = re.compile(
+    r"不随包|未随包|逻辑数据名|当时纳入发布包|内置品类|出榜链路内置|回退代码兜底"
+)
+
+
+def _bundled_claim_hits(texts: dict[str, str]) -> list[str]:
+    hits = []
+    for name, text in texts.items():
+        for i, line in enumerate(text.splitlines(), 1):
+            if not JSON_NAME_RE.search(line):
+                continue
+            if not BUNDLED_CLAIM_RE.search(line):
+                continue
+            if BUNDLED_SAFE_RE.search(line):
+                continue
+            hits.append(f"{name}:{i}:{line.strip()[:80]}")
+    return hits
+
+
+def check_no_bundled_json_claims(texts: dict[str, str], results: list) -> None:
+    hits = _bundled_claim_hits(texts)
+    _check(results, f"零JSON文档无随包JSON声称(扫描{len(texts)}份md)", not hits,
+           "; ".join(hits[:8]) + ("…" if len(hits) > 8 else ""))
+
+
+def _selftest_bundled_claims() -> None:
+    """反向注入：肯定语气必须被拦，否定/史实表述必须放行。"""
+    probe = {
+        "__probe__": "脚本 `researcher.py` + `config.json` 随包发布",
+    }
+    assert _bundled_claim_hits(probe), "检查7 失效：'随包发布'违规声称未被检出"
+    safe = {
+        "__safe__": "配置文件不随包；内置品类 14→12；当时纳入发布包现已不随包",
+    }
+    assert not _bundled_claim_hits(safe), "检查7 误报：安全表述被错误拦截"
+
+
 # ---- 运行 -------------------------------------------------------------------
 def audit_source() -> list[tuple[str, bool, str]]:
     """源码树体检（快速，钩子用）。"""
@@ -192,6 +238,7 @@ def audit_source() -> list[tuple[str, bool, str]]:
     check_live_identifiers(texts, results)
     check_readme_sections(texts.get("README.md", ""), results, is_package=False)
     check_no_bundled_category_paths(all_texts, results)
+    check_no_bundled_json_claims(all_texts, results)
     return results
 
 
@@ -216,11 +263,13 @@ def audit_package(zip_path: Path) -> list[tuple[str, bool, str]]:
             if arc in names:
                 all_texts[p] = z.read(arc).decode("utf-8", "ignore")
         check_no_bundled_category_paths(all_texts, results)
+        check_no_bundled_json_claims(all_texts, results)
     return results
 
 
 def run(strict: bool = False) -> int:
     _selftest_category_paths()
+    _selftest_bundled_claims()
     print("=" * 60)
     print("package_audit —— 发布包确定性体检")
     print("=" * 60)

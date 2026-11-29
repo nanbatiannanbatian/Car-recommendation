@@ -129,8 +129,8 @@ regress ────────────────────────
 | 类别 | 位置 | 打包 | 举例 |
 |---|---|---|---|
 | 可重建的生成物 | `data/gen/` | 排除 | `trims.json`、`ice_crash.json`、`cell_facts.json` |
-| 人工事实库（不可重建） | `categories/` | **随包** | `master_pool.json`、`trims_manual.json`、`fact_library.json`、`airbags.json`、`vehicle_physics.json`、`baseline_car_ev.json` |
-| 人工口径配置 | `categories/` | 随包 | `rank_v2_policy.json`、`experience_facts.json` |
+| 人工事实库（不可重建） | 运行时 categories 子目录 | **不随包**（首次运行建空骨架，按 SKILL.md 命令重建） | 人工条目库、人工配置库、人工基线池、人工标注库等（均为逻辑数据名） |
+| 人工口径配置 | 运行时 categories 子目录 | 不随包（同上） | 统一榜策略库、体验证据库等（均为逻辑数据名） |
 | 跑批产物 | `runs/` | 排除 | 榜单 HTML、summary.json |
 | 发行 zip | `dist/` | 排除 | `car-recommendation-vX.Y.Z.zip` |
 
