@@ -308,16 +308,19 @@ function adjust(car,cond){
       addHard('极寒·换电缓解', PHYS.swapAdv.cold.gain, PHYS.swapAdv.cold.reason, false);
     }else if(price!=null && price<=15){
       addHard('极寒+低价纯电·谨慎', -12, '-20℃以下低价纯电续航常腰斩、充电变慢，北方选购需谨慎；换电或大电池车型更稳', true);
-    }else{
-      addHard('极寒·换电优势', PHYS.swapAdv.cold.gain, PHYS.swapAdv.cold.reason, false);
     }
+    // v10.79.0（审计 P1 修复）：原 else 分支把「极寒·换电优势 +1.5」误加给非换电、价格>15万
+    // 的中高价纯电（换电话术张冠李戴）；改中性——普通纯电的极寒劣势已由物理续航模型折算，
+    // 硬条件只保留低价风险与换电缓解两支，换电加分严格限定 isSwap。
   }
   // H3 短持有(2-3年) + 纯电
   if(cond.hold_years==='under3' && P==='BEV'){
     if(isSwap){
       addHard('短持有·换电合适', PHYS.swapAdv.short_hold.gain, PHYS.swapAdv.short_hold.reason, false);
     }else{
-      addHard('短持有·纯电折旧快', -8, '2-3年换车，纯电折旧快、残值损失大；换电车型车电分离更合适', true);
+      // v10.79.0（审计 P2 复核）：−8→−4。旧幅度沿用 2023 年前油电保值率差 15~20pp
+      // 口径；2026 上半年流通协会/精真估实况差仅 1.27pp，与 TCO 残值修正（纯电 −2.4pt）对齐。
+      addHard('短持有·纯电折旧快', -4, '2-3年换车，纯电保费更高+三年残值差约1.3pp（2026流通协会口径），劣势存在但已大幅收窄；换电车型车电分离更合适', true);
     }
   }
   // H4 长途高频 + 纯电续航明显不足

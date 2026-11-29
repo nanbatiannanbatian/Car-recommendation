@@ -73,6 +73,8 @@ ok('用车条件项数=11', Object.keys(ENV_FACTORS).length===11, Object.keys(EN
 for(const [fid,f] of Object.entries(ENV_FACTORS)){
   ok('条件结构完整:'+fid, Array.isArray(f.options)&&f.options.length>=2&&f.default&&f.options.some(o=>o.v===f.default));
 }
+// v10.79.0 P3 复核锁死：年里程默认档=10to15（贴近全国私家车年均约1.0~1.2万公里，原默认2万偏高）
+ok('年里程默认档=10to15（v10.79.0）', ENV_FACTORS.annual_km.default==='10to15', ENV_FACTORS.annual_km.default);
 
 // 2) 每个非默认选项都必须「起效果」：软分/硬条件/续航/电耗/TCO 至少之一变化
 console.log('\n=== 每个选项影响力（变化车数: 软分/硬条件/续航/TCO）===');
@@ -124,6 +126,20 @@ const cold=snapshot({...base,winter_temp:'underm20'}).filter(x=>x.hardLabels.inc
 ok('极寒→低价纯电触发-12硬条件', cold.length>0&&cold.every(x=>x.p==='BEV'&&x.price!=null&&x.price<=15&&x.hard===-12), cold.length+'款');
 const coldSwap=snapshot({...base,winter_temp:'underm20'}).filter(x=>x.hardLabels.includes('极寒·换电缓解'));
 ok('极寒+换电→正分缓解而非-12', coldSwap.every(x=>x.p==='BEV'&&x.hard>0), coldSwap.length+'款');
+// v10.79.0 P1 修复锁死：极寒下非换电纯电不再获得「换电优势」加分
+// （≤15万仍−12硬条件；非换电且>15万或无价→零硬条件；旧代码 else 分支误给非换电中高价纯电+1.5）
+const coldBevPlain=TEST_CARS.filter(c=>c.power==='BEV'&&c.swap!==true);
+ok('极寒→非换电纯电：≤15万−12/其余零硬条件（不误加换电优势）', coldBevPlain.every(c=>{
+  const a=ENV_adjust(c,{...base,winter_temp:'underm20'});
+  const expect=(c.price!=null&&c.price<=15)?-12:0;
+  return a.hard.reduce((s,h)=>s+(h.pt||0),0)===expect && !a.hard.some(h=>h.label.includes('换电'));
+}), coldBevPlain.length+'款');
+// v10.79.0 P2 复核锁死：短持有非换电纯电硬条件=−4（旧值−8，对齐2026流通协会保值率口径1.27pp与TCO残值修正）
+const shortHoldBev=TEST_CARS.filter(c=>c.power==='BEV'&&c.swap!==true);
+ok('短持有→非换电纯电−4硬条件（v10.79.0复核）', shortHoldBev.every(c=>{
+  const a=ENV_adjust(c,{...base,hold_years:'under3'});
+  return a.hard.reduce((s,h)=>s+(h.pt||0),0)===-4 && a.hard.some(h=>h.label.includes('短持有'));
+}), shortHoldBev.length+'款');
 // over8 修复：纯电+1.0（hint承诺"纯电加分"，此前引擎漏实现）
 const sOver8=snapshot({...base,hold_years:'over8'});
 const bevOver8=sOver8.filter(x=>x.p==='BEV');
