@@ -225,6 +225,37 @@ def _selftest_bundled_claims() -> None:
     assert not _bundled_claim_hits(safe), "检查7 误报：安全表述被错误拦截"
 
 
+# ---- 检查 8：SKILL.md 的 references 引用必须用官方 @ 前缀 ------------------
+# 官方文档（open.workbuddy.cn/docs/skill#子资源目录说明）明确：
+#   "使用方式：在 SKILL.md 中通过 @references/xxx.md 引用。"
+# 裸写 references/xxx.md 只是文字提及，AI 执行 skill 时不会按需加载该文件——
+# 渐进式披露结构失效。这是规范差异而非文案喜好，代码化防退化。
+REF_BARE_RE = re.compile(r"(?<![@\w/])references/[^\s`'\"（）()，,。；;]+\.md")
+
+
+def _bare_ref_hits(texts: dict[str, str]) -> list[str]:
+    hits: list[str] = []
+    text = texts.get("SKILL.md", "")
+    for i, line in enumerate(text.splitlines(), 1):
+        for m in REF_BARE_RE.finditer(line):
+            hits.append(f"SKILL.md:{i}:{m.group(0)}")
+    return hits
+
+
+def check_ref_syntax(texts: dict[str, str], results: list) -> None:
+    hits = _bare_ref_hits(texts)
+    _check(results, f"SKILL.md references 引用均用 @ 前缀(裸引用{len(hits)}处)", not hits,
+           "; ".join(hits[:10]))
+
+
+def _selftest_ref_syntax() -> None:
+    """反向注入：裸引用必须被检出，@ 引用必须放行。"""
+    assert _bare_ref_hits({"SKILL.md": "详见 `references/detail.md`"}), \
+        "检查8 失效：裸引用未被检出"
+    assert not _bare_ref_hits({"SKILL.md": "详见 `@references/detail.md`"}), \
+        "检查8 误报：@ 引用被错误拦截"
+
+
 # ---- 运行 -------------------------------------------------------------------
 def audit_source() -> list[tuple[str, bool, str]]:
     """源码树体检（快速，钩子用）。"""
@@ -239,6 +270,7 @@ def audit_source() -> list[tuple[str, bool, str]]:
     check_readme_sections(texts.get("README.md", ""), results, is_package=False)
     check_no_bundled_category_paths(all_texts, results)
     check_no_bundled_json_claims(all_texts, results)
+    check_ref_syntax(texts, results)
     return results
 
 
@@ -264,12 +296,14 @@ def audit_package(zip_path: Path) -> list[tuple[str, bool, str]]:
                 all_texts[p] = z.read(arc).decode("utf-8", "ignore")
         check_no_bundled_category_paths(all_texts, results)
         check_no_bundled_json_claims(all_texts, results)
+        check_ref_syntax(texts, results)
     return results
 
 
 def run(strict: bool = False) -> int:
     _selftest_category_paths()
     _selftest_bundled_claims()
+    _selftest_ref_syntax()
     print("=" * 60)
     print("package_audit —— 发布包确定性体检")
     print("=" * 60)
