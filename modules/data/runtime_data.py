@@ -270,7 +270,10 @@ def write_notice(out_dir: str | os.PathLike, extra: list[str] | None = None) -> 
 def rebuild_hint(name: str) -> str:
     spec = paths.spec(name)
     if spec:
-        cmd = spec.get("cmd") or ""
+        # v10.80.2（BUG-178）：规格表已是结构化 script/args（无可执行命令串），
+        # 展示串在这里拼（python3 前缀只是给人看的提示文本）。
+        parts = [str(spec.get("script") or "")] + [str(a) for a in (spec.get("args") or [])]
+        cmd = "python3 " + " ".join(p for p in parts if p)
         return f"{cmd}" + ("（需联网）" if spec.get("needs_net") else "")
     return REBUILD.get(name, "按同版本 skill 的人工核验流程重建，或自备数据")
 

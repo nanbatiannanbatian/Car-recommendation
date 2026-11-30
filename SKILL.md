@@ -13,7 +13,7 @@ examples_en:
   - "Build a trustworthy ranking of EV sedans priced 15-20万"
   - "Compare crash test scores and battery specs of these two cars"
   - "Verify a model's official class and guide price"
-version: 10.80.1
+version: 10.80.2
 author: "nanbatiannanbatian"
 ---
 
@@ -80,6 +80,10 @@ paths.py       全项目路径唯一事实源（ROOT/cat()/gen()）+ 生成物�
      `python3 bootstrap_data.py --apply` 重建生成物（trims/ice_crash/cell_facts）。
      用户按提示联网/人工补回真库后重跑，所有门禁自动恢复硬拦。
      `modules/research/data_bootstrap.py` 已停用（原从 GitHub 补回，仓库已无 JSON 数据源）。
+     重建执行安全（v10.80.2 BUG-178，上架审计整改）：重建规格表（paths.GENERATED_SPEC）
+     只写结构化 `script`/`args`（**无可执行命令串**）；执行器固定当前解释器拼 argv、
+     禁止任何 shell 解释，脚本必须解析并强校验在包根内，篡改规格（路径穿越/注入字符/
+     不存在脚本）一律拒绝不执行——回归 `bug_regression::t178` + `layout_regress` 双重锁死。
 - 旧判据（`paths.GENERATED_JSON` 可重建 / `paths.CURATED_JSON` 人工事实库）保留作**数据分类**，
   但不再决定打包：统一由总闸门排除；空骨架层兜底运行时、bootstrap 重建生成物、用户按需补人工库。
   本地源码树与 GitHub 仓库仍保留全部 JSON（回归测试与补回源都靠它们）。

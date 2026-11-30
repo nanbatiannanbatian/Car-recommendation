@@ -198,6 +198,7 @@ CASES = [
     ("BUG-175", "form_narrative默认点名「最强一款」:v10.75.1拍板选能源版结论不点名最强车型,但引擎默认点名→直接调引擎出选能源版结论必踩坑(五用例实测UC2/UC3出现「最强一款长安启源Q06」)→默认name_best=False安全侧,完整交互榜(含打分主榜)显式传True", "v10.80.0"),
     ("BUG-176", "sales_index无级别维度:「20万级纯电轿车」把SUV混进答案(DCD接口无级别字段,series_type参数实测无效)→join levels.json人工库(canon后缀兑底)+body_of_level派生轿车/SUV/MPV+未覆盖计数披露,未核验车不硬归任何车身", "v10.80.0"),
     ("BUG-177", "sales_index级别库读取路径漂移:levels.json是ROOT_JSON(level_gate读/auto_levels写/runtime_data骨架全在项目根),_level_map误用paths.cat→解析到categories/该库永不在此,join永远落空,有级别库也读不到,级别/车身维度形同虚设→改读paths.ROOT/levels.json与单一真相源同源+三锚点回归锁死", "v10.80.1"),
+    ("BUG-178", "bootstrap重建执行命令注入面(上架审计驳回):subprocess.run(cmd,shell=True)执行paths.spec()命令串,命令构造权交外部规格表→规格表改结构化script/args(无可执行命令串),执行器固定sys.executable+包根内.py校验+参数列表直传shell=False,篡改样本(路径穿越/注入字符/不存在)全拒", "v10.80.2"),
 ]
 
 
@@ -6163,6 +6164,56 @@ def t177():
     return "ROOT 路径与 level_gate/auto_levels 三锚点同源/BUILTIN 无第二副本/根目录库真能读到"
 
 
+def t178():
+    """BUG-178：bootstrap 重建执行命令注入面（上架审计驳回整改，v10.80.2）。
+
+    原 run_one 用 subprocess.run(cmd, shell=True) 执行 paths.spec() 返回的命令字符串
+    ——命令构造权交给外部规格表，上架审计判定为「系统级破坏与越权-系统命令执行与
+    Agent 工具链注入」。根治：①规格表只写结构化 script/args（无可执行命令串）；
+    ②执行器固定 sys.executable + 脚本必须在包根内解析到真实现 + 参数列表直传
+    shell=False；③篡改样本（路径穿越/参数注入字符/不存在脚本）必须全部拒绝。
+    """
+    # ① 源码级：shell=True 与字符串执行模式绝迹，必须走受控 argv
+    bs = _read("board/bootstrap.py")
+    assert "shell=True" not in bs, "bootstrap 仍残留 shell=True"
+    assert "subprocess.run(argv, shell=False" in bs, "未改为受控 argv + shell=False"
+    assert "PYTHONPATH" in bs and "env[\"PYTHONPATH\"] = HERE" in bs, "子进程未钉死包根 PYTHONPATH"
+    assert "_spec_argv" in bs and "relative_to" in bs, "缺包根内脚本校验"
+    # ② 规格表级：全部条目结构化，无 cmd 可执行串；layout 门禁已接同口径
+    for name, spec in paths.GENERATED_SPEC.items():
+        assert "cmd" not in spec, f"{name} 规格仍携带可执行命令串"
+        assert spec.get("script") and isinstance(spec.get("args"), list), \
+            f"{name} 规格缺结构化 script/args"
+    lr = _read("regress/layout_regress.py")
+    assert "重建规格无可执行命令串" in lr, "layout 门禁未接「无命令串」检查"
+    # ③ 行为级：argv 受控——解释器固定、脚本在包根内、参数为列表
+    from modules.board import bootstrap as BS
+    argv, disp = BS._spec_argv("master_pool.json")
+    assert argv and argv[0] == sys.executable, "解释器未固定为当前进程"
+    assert argv[1].endswith("pool_split.py"), f"脚本解析异常: {argv[1]}"
+    from pathlib import Path as _P
+    assert _P(argv[1]).resolve().is_relative_to(paths.ROOT.resolve()), "脚本不在包根内"
+    assert isinstance(disp, str) and "--compose" in disp
+    # ④ 篡改即拒：穿越/注入字符/不存在脚本全部拒绝（不执行）
+    orig_spec = paths.spec
+    try:
+        paths.spec = lambda n: {"script": "../evil.py", "args": []}
+        a, why = BS._spec_argv("x.json")
+        assert a is None and "越出包根" in why, "路径穿越未被拒绝"
+        paths.spec = lambda n: {"script": "auto_trims.py", "args": ["--x;calc"]}
+        a, why = BS._spec_argv("x.json")
+        assert a is None and "非法字符" in why, "参数注入字符未被拒绝"
+        paths.spec = lambda n: {"script": "not_exist_at_all.py", "args": []}
+        a, why = BS._spec_argv("x.json")
+        assert a is None and "不存在" in why, "不存在脚本未被拒绝"
+        paths.spec = lambda n: {"cmd": "python3 evil.py"}
+        a, why = BS._spec_argv("x.json")
+        assert a is None and "缺 script" in why, "旧式 cmd 规格未被拒绝"
+    finally:
+        paths.spec = orig_spec
+    return "shell=True 绝迹/规格表结构化无命令串/argv 三重校验/篡改样本全部拒绝"
+
+
 def t167():
     """BUG-167：插补标记只做了主榜总分构成（v10.74.6）。
 
@@ -6806,7 +6857,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178]
 
 
 def run():

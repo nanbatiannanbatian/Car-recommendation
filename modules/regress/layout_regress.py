@@ -133,15 +133,22 @@ def check_rebuildable() -> None:
     """不打包的生成物必须都能重建：每个 GENERATED_JSON 都要有重建规格。"""
     missing = [n for n in paths.GENERATED_JSON if n not in paths.GENERATED_SPEC]
     check("每个生成物都有重建规格", not missing, "缺规格（会在新装包永久缺失）：" + "、".join(sorted(missing)))
+    # v10.80.2（BUG-178，上架审计整改）：规格表只允许结构化 script/args，
+    # 不得再携带可执行命令字符串（原 cmd 串 + shell=True 曾被判命令注入面）。
+    has_cmd = [n for n, s in paths.GENERATED_SPEC.items() if "cmd" in s]
+    check("重建规格无可执行命令串", not has_cmd,
+          "规格仍带 cmd 串（BUG-178 回流）：" + "、".join(sorted(has_cmd)))
     bad_cmd = []
     for name, spec in paths.GENERATED_SPEC.items():
-        m = re.search(r"([\w/\-]+\.py)", spec.get("cmd", ""))
-        script = m.group(1) if m else ""
+        script = str(spec.get("script") or "")
+        args = spec.get("args")
         # 用 paths.src 解析（支持 modules/<pkg>/x.py 的模块化路径，
         # 也支持根目录入口）；只查根目录会漏掉模块化后的脚本。
-        if not script or not (paths.src(script).exists() or (Path(HERE) / script).exists()):
-            bad_cmd.append(f"{name}->{script or '未写命令'}")
-    check("重建命令指向真实入口", not bad_cmd, "；".join(bad_cmd))
+        ok = script and isinstance(args, list) and \
+            (paths.src(script).exists() or (Path(HERE) / script).exists())
+        if not ok:
+            bad_cmd.append(f"{name}->{script or '未写 script'}")
+    check("重建入口指向真实脚本", not bad_cmd, "；".join(bad_cmd))
     absent = [n for n in paths.CURATED_JSON if not (paths.CAT_DIR / n).exists()]
     check("人工事实库随包存在", not absent, "缺文件（应随包，不重建）：" + "、".join(sorted(absent)))
 

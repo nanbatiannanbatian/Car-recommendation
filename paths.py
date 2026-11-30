@@ -84,18 +84,25 @@ CURATED_JSON = {
 }
 
 # 每个不打包的生成物都必须有重建规格——否则新装包里它永远缺，功能静默降级。
-# cmd: 一条可执行的命令（在项目根目录跑）；needs_net: 是否必须联网；
-# semi: 需要前置输入（不能一条命令跑完），见 note。
+# v10.80.2（BUG-178，上架审计整改）：规格表**不再携带可执行命令字符串**——原先
+# bootstrap.py 用 subprocess.run(cmd, shell=True) 执行 spec["cmd"]，命令构造权交给
+# 外部规格表，被审计判定为「系统级破坏与越权-系统命令执行」的命令注入面。
+# 现在规格只写结构化字段：script（包内 .py 名）+ args（参数列表）；执行器固定用
+# 当前解释器拼 argv、显式 shell=False，脚本必须解析并强校验在包根目录内，
+# 见 modules/board/bootstrap.py::_spec_argv。
+# needs_net: 是否必须联网；semi: 需要前置输入（不能一条命令跑完），见 note。
 GENERATED_SPEC: dict[str, dict] = {
     "master_pool.json": {
-        "cmd": "python3 pool_split.py --compose",
+        "script": "pool_split.py",
+        "args": ["--compose"],
         "needs_net": False, "semi": False,
         "note": "由随包的 categories/pool_membership.json（人工层）+ data/gen/master_pool.json"
                 "（生成层）合成。人工层是唯一可写的事实源；生成层由 build 写，"
                 "不要手改——手改会在下一次 compose 时被覆盖。",
     },
     "trims.json": {
-        "cmd": "python3 auto_trims.py --seed-only",
+        "script": "auto_trims.py",
+        "args": ["--seed-only"],
         "needs_net": False, "semi": False,
         "note": "先把随包的 categories/trims_manual.json 校验并落成人工事实源"
                 "（2026-11-22 起人工条目只存这一处，自动库清空）；"
@@ -104,18 +111,21 @@ GENERATED_SPEC: dict[str, dict] = {
                 "不要直接 json.load 本文件——人工条目已不在这里。",
     },
     "ice_crash.json": {
-        "cmd": "python3 ice_crash.py --pool categories/master_pool.json",
+        "script": "ice_crash.py",
+        "args": ["--pool", "categories/master_pool.json"],
         "needs_net": True, "semi": False,
         "note": "需车型集合（读随包 master_pool.json）；重抓 C-IASI 加 --fetch。"
                 "原命令漏了 --pool，实测直接报错（2026-11-21 删缓存重建时暴露）",
     },
     "cell_facts.json": {
-        "cmd": "python3 build_cell_facts.py",
+        "script": "build_cell_facts.py",
+        "args": [],
         "needs_net": True, "semi": False,
         "note": "电芯品牌/容量核验事实表",
     },
     "ciasi_decoded.json": {
-        "cmd": "python3 ciasi_text_decode.py --out data/gen/ciasi_decoded.json",
+        "script": "ciasi_text_decode.py",
+        "args": ["--out", "data/gen/ciasi_decoded.json"],
         "needs_net": True, "semi": False,
         "note": "C-IASI 官网结果发布稿的纯文字等级解码（可重建）。"
                 "原默认写 categories/ciasi_decoded.json，与 data/gen/ 那份重复，"

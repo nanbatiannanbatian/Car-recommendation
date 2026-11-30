@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -32,6 +33,49 @@ import time
 import paths
 
 HERE = str(paths.ROOT)
+
+# v10.80.2（BUG-178，上架审计整改）：重建执行不再吃规格表命令字符串。
+# 原 run_one 以 shell 模式执行 paths.spec() 返回的命令字符串——命令构造权交给
+# 外部规格表，被上架审计判定为「系统级破坏与越权-系统命令执行与 Agent 工具链
+# 注入」的命令注入面。现在规格表只写 script（包内 .py 名）与 args（参数列表），
+# 这里固定用当前解释器拼 argv、禁止任何 shell 解释：
+#   ① 解释器 = sys.executable（规格表无法指定任意可执行文件）；
+#   ② 脚本必须解析到真实现且位于包根目录内（防路径穿越/外部脚本）；
+#   ③ 参数列表直传 + 拒绝控制/分隔字符（shell=False 下本无害，防御纵深+审计口径）。
+_META_CHARS = re.compile(r"[;&|`<>\r\n]")
+
+
+def _spec_argv(name: str) -> tuple[list[str] | None, str]:
+    """把重建规格转成受控 argv。返回 (argv|None, 展示串/拒绝原因)。"""
+    spec = paths.spec(name)
+    script = str(spec.get("script") or "").strip()
+    if not script:
+        return None, "规格缺 script 字段"
+    if _META_CHARS.search(script):
+        return None, f"脚本名含非法字符：{script!r}"
+    # 解析入口：包根薄壳优先（与原重建命令行为一致），回退 modules/<pkg>/ 真实现；
+    # 无论哪条路都强校验在包根目录内（防路径穿越/外部脚本）
+    p = paths.ROOT / script
+    if not p.exists():
+        p = paths.src(script)
+    try:
+        rp = p.resolve()
+        rp.relative_to(paths.ROOT.resolve())
+    except Exception:
+        return None, f"脚本越出包根目录：{script}"
+    if not rp.exists() or rp.suffix != ".py":
+        return None, f"脚本不存在或不是 .py：{script}"
+    args = [str(a) for a in (spec.get("args") or [])]
+    for a in args:
+        if _META_CHARS.search(a):
+            return None, f"参数含非法字符：{a!r}"
+    return [sys.executable, str(rp), *args], " ".join([script, *args])
+
+
+def spec_display(spec: dict) -> str:
+    """规格的展示串（仅用于打印，不参与执行）。"""
+    parts = [str(spec.get("script") or "")] + [str(a) for a in (spec.get("args") or [])]
+    return " ".join(p for p in parts if p)
 
 
 def _fingerprint_of(path) -> str:
@@ -104,8 +148,8 @@ def print_check(rows: list[dict]) -> int:
         semi = "·需前置" if r["spec"].get("semi") else ""
         size = f"{r['size_kb']}KB" if r["exists"] else "—"
         print(f"\n[{flag}] {r['name']}  ({size}, {net}{semi})")
-        if r["spec"].get("cmd"):
-            print(f"        重建：{r['spec']['cmd']}")
+        if r["spec"].get("script"):
+            print(f"        重建：python3 {spec_display(r['spec'])}")
         if r["spec"].get("note"):
             print(f"        说明：{r['spec']['note']}")
     print()
@@ -129,13 +173,15 @@ def print_check(rows: list[dict]) -> int:
 
 
 def run_one(row: dict) -> tuple[bool, str]:
-    spec = row["spec"]
-    cmd = spec.get("cmd", "")
-    if not cmd:
-        return False, "没有重建命令"
-    print(f"\n[run] {row['name']}: {cmd}")
+    argv, disp = _spec_argv(row["name"])
+    if not argv:
+        return False, disp
+    print(f"\n[run] {row['name']}: python3 {disp}")
     t0 = time.time()
-    p = subprocess.run(cmd, shell=True, cwd=HERE, capture_output=True, text=True)
+    # 子进程钉死包根为 PYTHONPATH：直接跑 modules/<pkg>/ 真实现时也能 import paths
+    env = dict(os.environ)
+    env["PYTHONPATH"] = HERE
+    p = subprocess.run(argv, shell=False, cwd=HERE, capture_output=True, text=True, env=env)
     out = (p.stdout or "").strip().splitlines()
     err = (p.stderr or "").strip().splitlines()
     tail = " | ".join((out or err)[-3:])[:300]
@@ -186,7 +232,7 @@ def main() -> int:
     print(f"完成：成功 {len(results) - len(failed)} / 失败 {len(failed)}")
     for n in failed:
         spec = paths.spec(n)
-        print(f"  ✗ {n}  → 看上面的输出；命令：{spec.get('cmd', '')}")
+        print(f"  ✗ {n}  → 看上面的输出；重建：python3 {spec_display(spec)}")
         if spec.get("semi"):
             print(f"    这是半自动项：{spec.get('note', '')}")
     print("=" * 78)

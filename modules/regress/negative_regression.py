@@ -143,6 +143,9 @@ NEG_TARGETS = {
     # v10.80.1（BUG-177）：抹掉 ROOT 路径锚点，sales_index 退回 paths.cat（读不到
     # levels.json、级别维度失效），t177 的路径断言必须 FAIL。
     "t177": ['paths.ROOT / "levels.json"'],
+    # v10.80.2（BUG-178）：抹掉 shell=False 锚点，执行链退回可注入模式，
+    # t178 的「受控 argv 执行」断言必须 FAIL。
+    "t178": ["shell=False"],
 }
 
 # 数据断言型：测试名 -> (文件路径, 车型/键, 篡改模式)

@@ -2280,3 +2280,34 @@ sales_index 的级别维度**实际不可用**：
 - 上线门禁（铁律/全量回归/布局/包体检）由 sync_to_repo --apply 覆盖。
 
 > AI生成
+
+## v10.80.2 · BUG-178 重建执行命令注入面（上架审计驳回整改，2026-11-30）
+
+### 为什么要改（技能市场上架安全审计驳回）
+技能市场安全审计驳回发布包，判定「系统级破坏与越权-系统命令执行与 Agent 工具链注入」：
+- `modules/board/bootstrap.py::run_one` 用 `subprocess.run(cmd, shell=True)` 执行
+  `paths.spec()` 返回的命令字符串（`GENERATED_SPEC` 里 5 条 `cmd` 串）——虽然命令当前
+  来源于内部配置，但**命令构造权交给外部规格表**，若规格被篡改可致任意命令执行，
+  属于潜在的命令注入面（审计原文证据即该行）。
+- 附带发现：`master_pool.json` 的重建命令 `python3 pool_split.py --compose` 指向的
+  根目录薄壳**并不存在**（真实现只在 modules/board/）——原命令本就重建必败。
+
+### 改动（根治：规格表去命令化 + 执行器受控化）
+- `paths.py::GENERATED_SPEC`：5 条 `cmd` 命令串全部改结构化 `script`（包内 .py 名）+
+  `args`（参数列表），规格表**不再携带任何可执行命令字符串**。
+- `bootstrap.py`：新增 `_spec_argv()`——①解释器固定 `sys.executable`（规格无法指定
+  任意可执行文件）；②入口解析包根薄壳优先 / `paths.src` 真实现兜底（顺带修
+  pool_split 无根薄壳问题），并 `relative_to` 强校验在包根内（防路径穿越）；
+  ③参数列表直传 + 拒绝控制/分隔字符；④`subprocess.run(argv, shell=False, env=…)`，
+  子进程钉死 `PYTHONPATH=包根`（直接跑 modules/<pkg>/ 真实现也能 import paths）。
+- `runtime_data.rebuild_hint` / `layout_regress.check_rebuildable`：适配结构化规格；
+  layout 新增「重建规格无可执行命令串」门禁（BUG-178 回流即拦）。
+- `bug_regression::t178` 四层锁死（源码无 shell=True/受控 argv+PYTHONPATH/规格表结构化/
+  篡改样本全拒）+ 负向探针 `NEG_TARGETS["t178"]`。
+
+### 验收
+- t178 全绿；负向探针检出；run_one 真实执行（受控 argv 跑 pool_split --selftest 0.1s ok）
+  与篡改拒绝（`../outside.py` → 拒不执行）实测通过；五条规格 argv 全部解析（4 薄壳 + 1 src）。
+- bug 回归 **176/176**；上线门禁（铁律/全量回归/布局/包体检）由 sync_to_repo --apply 覆盖。
+
+> AI生成
