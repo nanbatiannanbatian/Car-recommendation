@@ -21,7 +21,9 @@ def canon(model: str) -> str:
     for ch in (" ", "　", "·", "-", "_", "/", "（", "）", "(", ")", "＋", "+"):
         t = t.replace(ch, "")
     for suf in ("纯电版", "纯电动", "纯电", "EV", "ev", "BEV", "bev"):
-        if t.endswith(suf) and len(t) - len(suf) >= 3:
+        # v10.80.0：余段阈值 3→1——单字基名（汉EV/元EV/唐EV）也是真车系，
+        # 且后缀表本身限定动力后缀词，不会误切非后缀名；余段≥1 保证不吞全名。
+        if t.endswith(suf) and len(t) - len(suf) >= 1:
             t = t[: -len(suf)]
             break
     return t.lower()
@@ -31,6 +33,8 @@ def selftest() -> None:
     assert canon("大众 ID.AURA T6") == canon("大众ID.AURA T6"), "canon 空格"
     assert canon("零跑C11纯电版") == canon("零跑C11"), "canon 纯电后缀"
     assert canon("MG 07 EV") == canon("MG07"), "canon EV后缀"
+    assert canon("汉EV") == canon("汉"), "canon 单字基名 EV 后缀（v10.80.0）"
+    assert canon("纯电") == "纯电" and canon("ev") == "ev", "canon 不得把全名后缀吞成空串"
     # 保留品牌：不同品牌同后缀不得并车
     assert canon("比亚迪e7") != canon("吉利e7"), "canon 误并不同品牌"
     print("model_names selftest OK")

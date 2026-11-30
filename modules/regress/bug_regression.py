@@ -193,6 +193,10 @@ CASES = [
     ("BUG-170", "查排行榜没有统一入口:每次问某车卖得怎样/某价位有哪些车都要重新联网翻四张销量榜,慢且不可复现,月份还可能拿错(接口对未发布月份静默回退)→新增 sales_index 全车型索引(最近已发布月×车型×能源类型),缓存优先、核对 months 元信息、过期月自动删", "v10.74.9"),
     ("BUG-171", "跨能源页把不可比的名次当结论:统一8维的分数刻度在不同能源上并不等价,却排成一列,读者当「谁更强」→出「选能源版」:只留11项用车条件+能源形式适配,删掉跨能源打分榜/三档/子榜/产品力/三榜/稳健性,具体车型引导去看单能源榜,且不点名最强车型", "v10.75.1"),
     ("BUG-172", "社媒热度混进打分:last30days式互动量/AI综述若直接进8维分会把热度当产品力,且缺日期的旧帖冒充近30天、跨平台播放量与点赞数混排→模块只做人工确认队列:窗口外/缺日期不进、互动量平台内排序不跨平台、机器不写事实库/不改direction-weight", "v10.78.0"),
+    ("BUG-173", "车系名后缀解析漂移:ah_series自带norm不剥EV/纯电后缀,contracts.canon会剥——两套归一化漂移致「海豹06EV/汉EV/秦PLUS EV」全查不到→候选池系统性漏收(实测16/29),resolve_sid统一走contracts层canon,保留宁漏不错", "v10.80.0"),
+    ("BUG-174", "口语「油车vs电车」被字面枚举[ICE,BEV]:漏掉油混/插混/增程恰是选能源版形式家族的中间家族→泛称对检测:命中词全为泛称词(电车/电动车/电池车+油车/燃油/汽油)展开全5种;具体形式词(纯电和油车)仍按字面;油车+新能源组合同理不落单燃油A类", "v10.80.0"),
+    ("BUG-175", "form_narrative默认点名「最强一款」:v10.75.1拍板选能源版结论不点名最强车型,但引擎默认点名→直接调引擎出选能源版结论必踩坑(五用例实测UC2/UC3出现「最强一款长安启源Q06」)→默认name_best=False安全侧,完整交互榜(含打分主榜)显式传True", "v10.80.0"),
+    ("BUG-176", "sales_index无级别维度:「20万级纯电轿车」把SUV混进答案(DCD接口无级别字段,series_type参数实测无效)→join levels.json人工库(canon后缀兑底)+body_of_level派生轿车/SUV/MPV+未覆盖计数披露,未核验车不硬归任何车身", "v10.80.0"),
 ]
 
 
@@ -6037,6 +6041,88 @@ def t172():
     return "社媒线索只做确认队列：超窗/缺日期过滤、平台内排序、方向权重留空、草案不落库；热度≠新近"
 
 
+def t173():
+    """BUG-173：车系名后缀解析漂移——ah_series 必须走 contracts.canon（v10.80.0）。"""
+    from modules.research import ah_series as AH
+    from modules.contracts.model_names import canon
+    # ① 后缀兑底：销量榜叫法 ↔ AH 基础车系名（canon 剥 EV/纯电/BEV 后缀）
+    synth = {"海豹06": {"sid": 7588}, "汉": {"sid": 5499}, "秦PLUS": {"sid": 5964},
+             "宋Ultra": {"sid": 8511}}
+    assert AH.resolve_sid("海豹06EV", index=synth) == 7588, "EV 后缀车名未解析"
+    assert AH.resolve_sid("汉EV", index=synth) == 5499
+    assert AH.resolve_sid("秦PLUS EV", index=synth) == 5964
+    assert AH.resolve_sid("宋Ultra纯电", index=synth) == 8511, "纯电后缀车名未解析"
+    # ② 宁漏不错不变：不存在的车仍 None；索引里没有该车也不硬配
+    #    （注：index={} 为假值会回退加载真实索引，故用非空小索引验证"查不到"）
+    assert AH.resolve_sid("根本不存在的车", index=synth) is None
+    assert AH.resolve_sid("海豹06EV", index={"别的车": {"sid": 1}}) is None, "索引无此车却硬配"
+    # ③ 源码必须用 contracts.canon（防再改回私有 norm 漂移）
+    src = _read("modules/research/ah_series.py")
+    assert "_name_canon" in src and "from modules.contracts.model_names import" in src, "resolve_sid 未走 contracts 层"
+    assert canon("海豹06EV") == canon("海豹06"), "canon 后缀剥离失效（contracts 层自身问题）"
+    return "resolve_sid 走 contracts.canon：后缀车名可解析、宁漏不错保留、两套归一化漂移已消除"
+
+
+def t174():
+    """BUG-174：口语泛称对「油车vs电车」不得字面枚举成 [ICE,BEV]（v10.80.0）。"""
+    from modules.engine import energy_router as ER
+    # ① 泛称对 → 全 5 种（中间家族油混/插混/增程必须在池）
+    r = ER.classify("没想好买油车还是电车")
+    assert r["board_type"] == "B" and r["powers"] == ER.ALL_POWERS, f"泛称对未展开：{r['powers']}"
+    r2 = ER.classify("油车和电车放在一起比")
+    assert r2["powers"] == ER.ALL_POWERS and "HEV" in r2["powers"]
+    # ② 具体形式词仍按字面枚举（用户自己点名了纯电）
+    assert ER.classify("纯电和油车怎么选")["powers"] == ["ICE", "BEV"], "具体形式词被误展开"
+    # ③ 油车+新能源组合不落单燃油 A 类
+    r3 = ER.classify("油车和新能源怎么选")
+    assert r3["board_type"] == "B" and r3["powers"] == ["ICE", "PHEV", "EREV", "BEV"], f"油车+新能源组合误判：{r3['powers']}"
+    # ④ 单独新能源词口径不变
+    assert ER.classify("新能源中型SUV推荐")["powers"] == ["PHEV", "EREV", "BEV"], "单独新能源口径被误改"
+    return "泛称对展开全5种/具体形式词按字面/油车+新能源组合为B类4形式/单独新能源口径不变"
+
+
+def t175():
+    """BUG-175：form_narrative 默认不得点名「最强一款」（v10.80.0，选能源版纪律）。"""
+    from modules.envscore import engine as ENG
+    forms = [
+        {"power": "BEV", "n": 5, "avg": 86.2, "best": "长安启源Q06·BEV", "hard": 0,
+         "members": []},
+        {"power": "PHEV", "n": 4, "avg": 85.3, "best": "某插混", "hard": 0, "members": []},
+    ]
+    # ① 默认安全侧：不点名；选能源版结论不得出现任何具体车型名
+    default = ENG.form_narrative(forms)
+    assert "最强一款" not in default and "启源Q06" not in default, "默认仍点名最强车型"
+    # ② 显式 name_best=True 才点名（完整交互榜场景，页面本身有名次）
+    named = ENG.form_narrative(forms, name_best=True)
+    assert "最强一款 长安启源Q06·BEV" in named, "name_best=True 未生效"
+    # ③ 完整榜调用方（cross_energy_sections）必须显式传 True；引擎层其余调用默认安全
+    src = _read("modules/board/cross_energy_sections.py")
+    assert "form_narrative(forms, cond, name_best=True)" in src, "完整榜调用方未显式传 name_best"
+    # ③b 选能源版官方页面用自建 _narrative（不点名），不得改回引擎默认实现
+    guide_src = _read("modules/board/build_energy_form_guide.py")
+    assert "不点名最强车型" in guide_src, "guide 自建 narrative 的不点名纪律被误删"
+    js = _read("modules/envscore/engine.js")
+    assert "nameBest" in js and "const bestPart=nameBest" in js, "js 镜像未同步 name_best 参数"
+    return "默认不点名/显式传True才点名/完整榜调用方已显式/guide自建不点名/JS镜像同步"
+
+
+def t176():
+    """BUG-176：sales_index 级别/车身维度——未核验车不得硬归任何车身（v10.80.0）。"""
+    from modules.board import sales_index as SI
+    from modules.contracts.model_names import canon
+    # ① 纯函数：官方二级分类 → 车身大类
+    assert SI.body_of_level("中大型车") == "轿车" and SI.body_of_level("中型SUV") == "SUV"
+    assert SI.body_of_level("中大型MPV") == "MPV" and SI.body_of_level("微面") == "其它"
+    assert SI.body_of_level(None) is None and SI.body_of_level("") is None
+    # ② join 语义：canon 后缀兑底（销量榜叫法 ↔ 人工库键）
+    assert canon("海豹06EV") == canon("海豹06"), "join 键归一化失效"
+    # ③ body 过滤的查询代码必须存在 uncovered 计数披露与 CLI 参数
+    src = _read("modules/board/sales_index.py")
+    assert "level_uncovered" in src and "uncovered += 1" in src, "未覆盖车未计数披露"
+    assert "--body" in src and "--level" in src, "CLI 缺 --body/--level 参数"
+    return "body_of_level 映射正确/未覆盖计数披露/CLI 过滤可用"
+
+
 def t167():
     """BUG-167：插补标记只做了主榜总分构成（v10.74.6）。
 
@@ -6680,7 +6766,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176]
 
 
 def run():

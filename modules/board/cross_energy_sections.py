@@ -195,7 +195,10 @@ def sections_html(rows, meta=None):
 
     # ②b 能源形式适配结论（v10.53.0：先回答「适合哪种能源形式」，再进逐车榜）
     forms = ENG.recommend_form(rows, cond)
-    narr = ENG.form_narrative(forms, cond)
+    # v10.80.0：form_narrative 默认不再点名「最强一款」；本页含跨能源打分主榜
+    # （页面本身有名次），显式 name_best=True 保持原文案。选能源版无主榜，走
+    # build_energy_form_guide._narrative（不点名）。
+    narr = ENG.form_narrative(forms, cond, name_best=True)
     frows = []
     for f in forms:
         fits = {"最适配": "适配", "可考虑": "可观察", "次选": "次选",

@@ -17,10 +17,16 @@
 
 数据形态（每月一个 JSON + 一个 index.json）：
   {month, month_label, generated_at, source, counts{all,bev,phev,erev},
-   models:[{name, brand, series_id, energy, energy_label, energy_basis,
-            rank_all, rank_scope, sales_all, sales_bev, sales_phev, sales_erev,
-            price_min, price_max}],
-   by_energy:{BEV:n,...}}
+    models:[{name, brand, series_id, energy, energy_label, energy_basis,
+             rank_all, rank_scope, sales_all, sales_bev, sales_phev, sales_erev,
+             price_min, price_max}],
+    by_energy:{BEV:n,...}}
+
+级别/车身维度（v10.80.0，五用例审计 P4）：懂车帝接口实测无级别字段、series_type 参数无效，
+「20万级纯电轿车」这类问题此前会把 SUV 混进答案。修复：查询时 join levels.json
+（人工核验官方二级分类，canon 后缀兑底匹配），按 body_of_level 派生轿车/SUV/MPV；
+未覆盖车型计数披露（骨架态如实说「级别缓存未覆盖」，人工库回填后自动生效），
+绝不把未覆盖的车硬算进某个车身。
 
 能源类型判定优先级：
   ① 该月纯电/插混/增程榜命中 → BEV/PHEV/EREV（榜单口径，最硬）；
@@ -33,6 +39,8 @@
     python -m modules.board.sales_index --ensure        # 只确保最新月缓存
     python -m modules.board.sales_index --query 小米     # 查车型（自动确保缓存）
     python -m modules.board.sales_index --query 元up --energy BEV
+    python -m modules.board.sales_index --query " " --energy 纯电 --body 轿车   # 车身过滤
+    python -m modules.board.sales_index --query " " --level 中型SUV            # 官方二级分类
     python -m modules.board.sales_index --month 202609  # 指定月份（缓存优先）
     python -m modules.board.sales_index --refresh       # 强制重抓
     python -m modules.board.sales_index --prune         # 只做过期清理
@@ -69,6 +77,41 @@ ENERGY_ALIAS = {
     "油混": "HEV", "hev": "HEV", "油电混合": "HEV",
     "燃油": "ICE", "ice": "ICE", "汽油": "ICE",
 }
+
+# v10.80.0：官方二级分类 → 车身大类（纯函数，回归锁定）。
+# 轿车类含跑车；SUV/MPV 按后缀；微面/皮卡/其它商用形态归「其它」不硬归轿车。
+BODY_ALIAS = {"轿车": "轿车", "sedan": "轿车", "suv": "SUV", "mpv": "MPV", "其它": "其它"}
+
+
+def body_of_level(level: str | None) -> str | None:
+    """官方二级分类 → 车身大类（轿车/SUV/MPV/其它）；无级别返回 None。"""
+    lv = str(level or "").strip()
+    if not lv:
+        return None
+    if lv.endswith("SUV"):
+        return "SUV"
+    if lv.endswith("MPV"):
+        return "MPV"
+    if lv in {"微型车", "小型车", "紧凑型车", "中型车", "中大型车", "大型车", "跑车"}:
+        return "轿车"
+    return "其它"
+
+
+def _level_map() -> dict[str, str]:
+    """levels.json（人工核验官方二级分类）→ {canon 名: 级别}。缺文件/空骨架返回空。
+    匹配用 contracts.canon（剥 EV/纯电后缀）：销量榜叫法「海豹06EV」↔人工库键「海豹06」。
+    人工库未随包分发（零 JSON 铁律），骨架态返回空——过滤时如实披露未覆盖数。"""
+    try:
+        d = json.load(open(str(paths.cat("levels.json")), encoding="utf-8"))
+    except Exception:
+        return {}
+    from modules.contracts.model_names import canon
+    out = {}
+    for model, ent in (d.get("levels") or {}).items():
+        cls = (ent or {}).get("cls") if isinstance(ent, dict) else ent
+        if cls:
+            out[canon(model)] = str(cls)
+    return out
 
 
 class SalesIndexError(RuntimeError):
@@ -366,23 +409,47 @@ def ensure(month: int | None = None, refresh: bool = False,
 
 # --------------------------------------------------------------------------- 查询
 def query(kw: str = "", month: int | None = None, energy: str | None = None,
-          limit: int = 20, refresh: bool = False) -> dict:
+          limit: int = 20, refresh: bool = False,
+          body: str | None = None, level: str | None = None) -> dict:
     data, hit = ensure(month=month, refresh=refresh)
     e = None
     if energy:
         e = ENERGY_ALIAS.get(str(energy).strip().lower()) or ENERGY_ALIAS.get(str(energy).strip())
         if not e:
             raise SalesIndexError(f"无法识别的能源类型：{energy}（可用：纯电/插混/增程/油混/燃油）")
+    b = None
+    if body:
+        b = BODY_ALIAS.get(str(body).strip().lower()) or BODY_ALIAS.get(str(body).strip())
+        if not b:
+            raise SalesIndexError(f"无法识别的车身类型：{body}（可用：轿车/SUV/MPV/其它）")
+    lv_filter = str(level).strip() if level else None
+    from modules.contracts.model_names import canon
+    lm = _level_map() if (b or lv_filter) else {}
     kw_l = (kw or "").strip().lower()
     rows = []
+    uncovered = 0
     for m in data["models"]:
         if e and m["energy"] != e:
             continue
         if kw_l and kw_l not in (m["name"] + " " + m["brand"]).lower():
             continue
+        if b or lv_filter:
+            lv = lm.get(canon(m["name"]))
+            if lv is None:
+                uncovered += 1          # 级别未核验：不硬归任何车身，如实计数
+                continue
+            if lv_filter and lv_filter not in lv:
+                continue
+            if b and body_of_level(lv) != b:
+                continue
+            m = {**m, "level": lv, "body": body_of_level(lv)}
         rows.append(m)
-    return {"month": data["month"], "month_label": data["month_label"],
-            "from_cache": hit, "total": len(rows), "rows": rows[:limit]}
+    out = {"month": data["month"], "month_label": data["month_label"],
+           "from_cache": hit, "total": len(rows), "rows": rows[:limit]}
+    if b or lv_filter:
+        out["level_uncovered"] = uncovered
+        out["level_basis"] = "levels.json（人工核验官方二级分类；canon 后缀兑底匹配）"
+    return out
 
 
 def stats(month: int | None = None, refresh: bool = False) -> dict:
@@ -400,19 +467,23 @@ def export_csv(month: int | None = None, path: str | None = None,
     import csv
 
     data, _ = ensure(month=month, refresh=refresh, verbose=False)
+    lm = _level_map()
+    from modules.contracts.model_names import canon
     out = path or str(paths.RUNS_DIR / f"销量索引_{data['month']}.csv")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     cols = ["全部榜名次", "车型", "品牌", "能源类型", "能源判定依据", "月销(全部榜)",
-            "纯电榜销量", "插混榜销量", "增程榜销量", "指导价下限(万)", "指导价上限(万)"]
+            "纯电榜销量", "插混榜销量", "增程榜销量", "指导价下限(万)", "指导价上限(万)",
+            "官方二级分类", "车身大类"]
     with open(out, "w", encoding="utf-8-sig", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(cols)
         for m in data["models"]:
+            lv = lm.get(canon(m["name"])) if lm else None
             w.writerow([m.get("rank_all") or "", m["name"], m["brand"], m["energy_label"],
                         m.get("energy_basis") or "", m.get("sales_all") or 0,
                         m.get("sales_bev") or 0, m.get("sales_phev") or 0,
                         m.get("sales_erev") or 0, m.get("price_min") or "",
-                        m.get("price_max") or ""])
+                        m.get("price_max") or "", lv or "", body_of_level(lv) or ""])
     return out
 
 
@@ -424,6 +495,8 @@ def main(argv=None):
     ap.add_argument("--refresh", action="store_true", help="强制重抓当月")
     ap.add_argument("--query", metavar="KW", help="按车型/品牌关键词查")
     ap.add_argument("--energy", help="能源类型过滤：纯电/插混/增程/油混/燃油")
+    ap.add_argument("--body", help="车身过滤：轿车/SUV/MPV/其它（join levels.json，未覆盖款会计入披露）")
+    ap.add_argument("--level", help="官方二级分类过滤（如 中型SUV/中大型车；join levels.json）")
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--prune", action="store_true", help="只做过期清理")
     ap.add_argument("--export", nargs="?", const="", metavar="PATH",
@@ -439,15 +512,19 @@ def main(argv=None):
             return 0
         if a.query:
             r = query(a.query, month=a.month, energy=a.energy, limit=a.limit,
-                      refresh=a.refresh)
+                      refresh=a.refresh, body=a.body, level=a.level)
             if a.json:
                 print(json.dumps(r, ensure_ascii=False, indent=1))
             else:
                 print(f"{r['month_label']}（{r['month']}）{r['total']} 款命中"
                       + ("，缓存" if r["from_cache"] else "，新抓"))
+                if r.get("level_uncovered"):
+                    print(f"  ⚠ 级别缓存未覆盖 {r['level_uncovered']} 款（levels.json 人工库，"
+                          f"新装包/未核验车型不计入本过滤；auto_levels 核验或人工库回填后自动生效）")
                 for m in r["rows"]:
+                    lv = f" {m['level']}" if m.get("level") else ""
                     print(f"  #{m['rank_all'] or '-':>3} {m['name']:<16} {m['energy_label']:<10}"
-                          f" 月销 {m['sales_all']:>7}  {m['brand']}")
+                          f" 月销 {m['sales_all']:>7}  {m['brand']}{lv}")
             return 0
         s = stats(month=a.month, refresh=a.refresh)
         if a.json:

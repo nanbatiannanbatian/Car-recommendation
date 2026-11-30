@@ -44,6 +44,7 @@ import urllib.error
 import urllib.request
 
 import paths
+from modules.contracts.model_names import canon as _name_canon
 
 HERE = str(paths.ROOT)
 sys.path.insert(0, HERE)
@@ -190,13 +191,19 @@ def load_index():
 
 
 def resolve_sid(name, index=None):
-    """车系名 → 汽车之家 sid。只做精确归一化匹配，配不上一律 None（宁漏不错）。"""
+    """车系名 → 汽车之家 sid。精确命中优先，再走 contracts.canon 归一化；配不上一律 None（宁漏不错）。
+
+    v10.80.0（五用例审计 P4）：归一化从本模块私有 norm() 换成 contracts/model_names.canon。
+    根因：两套归一化漂移——canon 会剥尾部 EV/纯电/BEV 后缀，本模块 norm 不剥，
+    「海豹06EV/汉EV/秦PLUS EV」这类销量榜叫法全部查不到（实测 16/29 漏收，
+    违反「候选池收全」铁律）。contracts 层本就是车名归一化的单一事实源，
+    归一化两套实现靠人肉对齐正是 contracts 层要消灭的问题。"""
     index = index or load_index()
     if name in index:
         return index[name]["sid"]
-    key = norm(name)
+    key = _name_canon(name)
     for k, v in index.items():
-        if norm(k) == key:
+        if _name_canon(k) == key:
             return v["sid"]
     return None
 

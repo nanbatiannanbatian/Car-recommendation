@@ -13,7 +13,7 @@ examples_en:
   - "Build a trustworthy ranking of EV sedans priced 15-20万"
   - "Compare crash test scores and battery specs of these two cars"
   - "Verify a model's official class and guide price"
-version: 10.79.0
+version: 10.80.0
 author: "nanbatiannanbatian"
 ---
 
@@ -153,6 +153,15 @@ python -m modules.board.sales_index --refresh                        # 强制重
 - 过期删除：只保留最近 `KEEP_MONTHS=3` 个月，更早的月份文件自动删除（`--prune` 可手动触发）。
 - 能源类型判定优先级：① 当月纯电/插混/增程榜命中（榜单口径）② 候选池人工标注 `tags.power`
   ③ 只在「全部榜」且池里没有 → 标「燃油/油混（未细分）」，**不硬猜**。
+- **级别/车身维度（v10.80.0 五用例审计）**：懂车帝接口实测无级别字段（`series_type` 参数无效），
+  问「20 万级纯电**轿车**」这类问题时必须 `--body 轿车`（或 `--level 中型SUV`）过滤——查询时
+  join `levels.json` 人工核验库（`contracts.canon` 后缀兜底匹配，销量榜叫法「海豹06EV」↔库键「海豹06」），
+  按 `body_of_level` 派生轿车/SUV/MPV/其它；**级别未核验的车型计数披露、不硬归任何车身**
+  （人工库不随包，骨架态新装包如实报「级别缓存未覆盖」而非把 SUV 混进轿车答案）。
+  例：`python -m modules.board.sales_index --query " " --energy 纯电 --body 轿车`。
+- **车系名归一化单一事实源（v10.80.0）**：`ah_series.resolve_sid` 已统一走 `contracts/model_names.canon`
+  （剥 EV/纯电/BEV 后缀）——此前私有 `norm()` 与 canon 漂移，「海豹06EV/汉EV/秦PLUS EV」等销量榜
+  叫法全部查不到、候选池系统性漏收；canon 余段阈值 3→1（单字基名「汉EV→汉」也是真车系）。
 - 销量仍是**事实列、不计分**：索引只用于回答"有哪些车、卖多少、什么能源"，打分与名次仍走第零步的榜型流程。
 - **不随包**：`data/gen/sales_index/` 与导出的 `runs/销量索引_*.csv` 都在打包排除区，首次查询自动建（发布包实测可用）。
 
@@ -184,7 +193,12 @@ python3 energy_router.py "<用户原始提问>"    # 返回 board_type/powers/ne
 判定逻辑（确定性，全部代码在 energy_router.py，不要在本文件另写一套）：
 1. 显式单一能源词（纯电/BEV、燃油/油车/ICE、油混/HEV/双擎、插混/PHEV、增程/EREV） → A 类单能源。
 2. 显式跨能源词（跨能源/不同能源/混排/全能源/油电一起…）或 >=2 种能源词 → B 类，按枚举能源排。
-3. "新能源" → B 类 [PHEV/EREV/BEV]（国家新能源口径，不含纯燃油/油混）。
+   v10.80.0 例外：口语泛称对「油车 vs 电车」——命中词全为泛称词（电车/电动车/电池车 + 油车/燃油/汽油，
+   无纯电/插混等具体形式词）时展开为 B 类全 5 种（该问法业内通行口径＝「燃油 vs 新能源」，
+   字面枚举 [ICE,BEV] 会漏掉油混/插混/增程恰是选能源版形式家族的中间家族）；
+   点名了具体形式词（如「纯电和油车」）仍按字面枚举。
+3. "新能源" → B 类 [PHEV/EREV/BEV]（国家新能源口径，不含纯燃油/油混）；
+   「油车 + 新能源」组合同理展开为 [ICE/PHEV/EREV/BEV]，不落单燃油 A 类。
 4. **只说车型级别/价位、完全没提能源**（如"12-18万中型SUV前十"）→ **默认 B 类跨能源全 5 种（ICE/HEV/PHEV/EREV/BEV，含油混）**。
 5. 任何情况 `needs_user_choice` 恒为 False —— **禁止再用 AskUserQuestion 问用户选哪种能源口径**。
 

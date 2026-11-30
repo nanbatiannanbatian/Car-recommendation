@@ -2203,3 +2203,49 @@ B 榜环境分全矩阵审计（11 项×44 选项×6 能源=264 分值点，engi
   tco_cost_regress 0 项失败；铁律/结构/打包等上线门禁由 sync_to_repo --apply 覆盖。
 
 > AI生成
+
+## v10.80.0 · 五用例产出审计四项修复（2026-11-30）
+
+### 为什么要改（五用例实跑产物按业内规范复查）
+把 5 个示例 query（15-20万纯电轿车榜 / 12-18万中型SUV推荐 / 无家充东北8000km /
+小米SU7销量+20万级纯电轿车在售 / 已申报未上市纯电中大型SUV）的**实际产物**复查，
+定位到 4 个代码层根因：
+- **P4 车系名归一化漂移**：h_series 自带 
+orm() 不剥动力后缀、contracts.canon 会剥——
+  两套归一化靠人肉对齐正是 contracts 层要消灭的问题。「海豹06EV/汉EV/秦PLUS EV」等
+  销量榜叫法全部「查不到（宁漏不错）」，候选池系统性漏收（UC1 实测 16/29 gap），
+  违反「候选池收全」铁律；auto_levels 同受影响（20/28 查不到）。
+- **P5 路由口语泛称对**：「没想好买油车还是电车」字面枚举 [ICE,BEV]——漏掉油混/插混/增程，
+  恰是选能源版形式家族（燃油含油混/插混增程/纯电）的中间家族；业内通行口径该问法
+  ＝「燃油 vs 新能源」全谱对比。
+- **P6 form_narrative 默认点名「最强一款」**：违反 v10.75.1 拍板「选能源版结论不点名池内
+  最强车型」；官方 guide 用自建 _narrative 避开，但任何直接调引擎出选能源版式结论的
+  链路必踩坑——五用例 UC2/UC3 结论实测出现「最强一款 长安启源Q06」。
+- **P7 sales_index 无级别维度**：「20万级纯电轿车在售」答案混入一大串 SUV（钛7EV/YU7/
+  宋Ultra 等）；DCD rank 接口实测无级别字段、series_type 参数无效。
+
+### 方案（用户拍板「按审计建议直接改好提交代码」）
+- **F1** esolve_sid 归一化统一走 contracts/model_names.canon（保留精确命中优先+
+  宁漏不错）；canon 余段阈值 3→1（单字基名「汉EV→汉」也是真车系，后缀词表本身限定
+  动力后缀不会误切）。真实索引端到端复验：7 个失败名全部解析。
+- **F2** 路由增 _generic_pair_only 泛称对检测：命中词全为泛称词（电车/电动车/电池车+
+  油车/燃油/汽油）且 energies 恰为 {ICE,BEV} → 全 5 种；具体形式词仍按字面枚举；
+  「油车+新能源」组合 → [ICE,PHEV,EREV,BEV] 不落单燃油 A 类。selftest/regress 锁定
+  用例同步更新（含 UC2 原话「没想好买油车还是电车」）。
+- **F3** orm_narrative(forms, cond, name_best=False) 安全默认（py/js 镜像同步）；
+  cross_energy_sections（含跨能源打分主榜的完整交互榜）显式传 name_best=True 保持
+  原文案；guide 自建 _narrative 不变。
+- **F4** sales_index：ody_of_level 纯函数派生轿车/SUV/MPV/其它；_level_map join
+  levels.json 人工库（canon 后缀兜底）；CLI 增 --body/--level；**未覆盖车型计数披露、
+  不硬归任何车身**（骨架态如实报「级别缓存未覆盖」，与 gate_degraded 同一哲学）；
+  CSV 导出增官方二级分类/车身列。
+- 已知边界（不在本次范围）：uto_levels 的车名→series_id 解析走品牌表+find_in 另一条
+  路，同样存在后缀缺口——待后续统一；本次五用例 UC4 验证用已有 levels.json 覆盖演示。
+
+### 验收
+- bug 回归 **174/174**（新增 BUG-173~176：resolve_sid canon/泛称对/不点名/车身过滤全锁死）；
+  失败回测 120/120 检出；energy_router 37/37（含反向篡改）；env_equivalence 126 组全一致；
+  midsuv_full 52/52（含 env_options 88/88）；envscore engine/model_names selftest 全绿；
+  上线门禁（铁律/全量回归/布局/包体检）由 sync_to_repo --apply 覆盖。
+
+> AI生成

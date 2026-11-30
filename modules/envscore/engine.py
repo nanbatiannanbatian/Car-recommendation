@@ -1023,8 +1023,14 @@ def recommend_form(rows, cond):
     return out
 
 
-def form_narrative(forms, cond=None):
-    """一句话形式结论（页面/正式榜顶部展示）。形式按家族口径（燃油含油混/插混·增程/纯电）。"""
+def form_narrative(forms, cond=None, name_best=False):
+    """一句话形式结论（页面/正式榜顶部展示）。形式按家族口径（燃油含油混/插混·增程/纯电）。
+
+    v10.80.0（五用例审计 P6）：默认 **name_best=False 不点名「最强一款」**——
+    v10.75.1 拍板选能源版结论不点名池内最强车型，引擎默认值必须在安全侧；
+    此前默认点名，任何直接调引擎出「选能源版」式结论的链路都会踩坑（本次五用例实测踩中：
+    UC2/UC3 结论出现「最强一款 长安启源Q06」）。需要点名（含跨能源打分主榜的
+    完整交互榜，页面本身有名次）显式传 name_best=True（cross_energy_sections 已如此）。"""
     def tag(f):
         return form_name(f["power"])
 
@@ -1043,8 +1049,9 @@ def form_narrative(forms, cond=None):
     eligible = [f for f in forms if f["n"] >= FORM_MIN_N] or forms
     top = eligible[0]
     second = eligible[1] if len(eligible) > 1 else None
+    best_part = f"，最强一款 {top['best']}" if name_best else ""
     txt = (f"本画像下{tag(top)}形式最合适"
-           f"（均分 {top['avg']:.1f}，池内 {top['n']} 款，最强一款 {top['best']}）")
+           f"（均分 {top['avg']:.1f}，池内 {top['n']} 款{best_part}）")
     if second:
         gap = round(top["avg"] - second["avg"], 1)
         if gap >= 2:
@@ -1259,6 +1266,9 @@ def selftest():
     assert any(f["label"] == "最适配" and f["power"] == "BEV" for f in forms3), "3 款纯电应成为最适配"
     assert all(f["label"] == "样本不足" for f in forms3 if f["n"] < FORM_MIN_N), "薄样本未标样本不足"
     assert form_narrative(forms).startswith("本画像下")
+    # v10.80.0（P6）：默认不点名「最强一款」（选能源版纪律），显式 name_best=True 才点名
+    assert "最强一款" not in form_narrative(forms), "form_narrative 默认不得点名最强车型"
+    assert "最强一款" in form_narrative(forms, name_best=True), "name_best=True 未生效"
     # 单形式池（纯电轿车榜这类）不得编造「最合适」跨形式结论
     assert form_narrative(forms[:1]).endswith("形式适配结论不适用。") and "最合适" not in form_narrative(forms[:1])
     warns = check_profile({**DEFAULT_COND, "home_charger": "none", "winter_temp": "underm20",

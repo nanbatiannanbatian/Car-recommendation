@@ -46,10 +46,15 @@ def run():
               and not r["needs_user_choice"], f"{r['board_type']}/{r['powers']}")
 
     # 3. 显式跨能源 / 多能源 → B
+    # v10.80.0：口语泛称对「油车vs电车」展开全 5 种（原字面 [ICE,BEV] 会漏油混/插混/增程，
+    # 恰是选能源版形式家族设计的中间家族）；点名具体形式词（纯电和油车）仍按字面枚举。
     for q, exp in [("跨能源中型SUV打分", ER.ALL_POWERS),
                    ("不同能源中型车比较", ER.ALL_POWERS),
-                   ("油车和电车放在一起比", ["ICE","BEV"]),
+                   ("油车和电车放在一起比", ER.ALL_POWERS),
+                   ("没想好买油车还是电车", ER.ALL_POWERS),
                    ("纯电和插混一起比", ["PHEV","BEV"]),
+                   ("纯电和油车怎么选", ["ICE","BEV"]),
+                   ("油车和新能源怎么选", ["ICE","PHEV","EREV","BEV"]),
                    ("新能源中型SUV推荐", ["PHEV","EREV","BEV"])]:
         r = ER.classify(q)
         check(f"B类显式:{q}", r["board_type"]=="B" and r["powers"]==exp, f"{r['board_type']}/{r['powers']}")

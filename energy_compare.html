@@ -865,7 +865,9 @@ function recommendForm(rows,cond){
   out.sort((x,y)=>((x.rank?0:1)-(y.rank?0:1)) || ((x.rank||0)-(y.rank||0)) || (y.avg-x.avg));
   return out;
 }
-function formNarrative(forms,cond){
+function formNarrative(forms,cond,nameBest){
+  // v10.80.0（P6）：默认不点名「最强一款」（选能源版纪律，与 engine.py 同源镜像）；
+  // 含跨能源打分主榜的完整交互榜需点名时显式传 nameBest=true。
   const tag=f=>formName(f.power);
   const memNote=f=>{
     const mem=f.members||[];
@@ -878,7 +880,8 @@ function formNarrative(forms,cond){
   const eligible=forms.filter(f=>f.n>=FORM_MIN_N);
   const pool=eligible.length?eligible:forms;
   const top=pool[0], second=pool[1];
-  let txt='本画像下'+tag(top)+'形式最合适（均分 '+top.avg.toFixed(1)+'，池内 '+top.n+' 款，最强一款 '+top.best+'）';
+  const bestPart=nameBest?('，最强一款 '+top.best):'';
+  let txt='本画像下'+tag(top)+'形式最合适（均分 '+top.avg.toFixed(1)+'，池内 '+top.n+' 款'+bestPart+'）';
   if(second){
     const gap=Math.round((top.avg-second.avg)*10)/10;
     if(gap>=2) txt+='，比'+tag(second)+'形式（均分 '+second.avg.toFixed(1)+'）明显领先 '+gap.toFixed(1)+' 分';

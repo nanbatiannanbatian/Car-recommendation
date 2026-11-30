@@ -11,8 +11,13 @@ energy_router.py — 出榜「能源形式/榜型」自动判定（单一事实�
 判定规则（确定性，永不问用户）：
   1. 显式单一能源关键词（纯电/BEV、纯油/燃油/油车/ICE、油混/HEV、插混/PHEV、增程/EREV）→ A 类单能源。
   2. 显式跨能源词（跨能源/不同能源/混排/全能源/不限能源/油电一起…）→ B 类。
-  3. 显式 >=2 种能源词（如「油车和电车一起比」）→ B 类，按枚举能源排。
-  4. 「新能源」→ B 类 [BEV,PHEV,EREV]（国家新能源口径，不含纯燃油/油混）。
+  3. 显式 >=2 种能源词（如「纯电和插混一起比」）→ B 类，按枚举能源排。
+     v10.80.0（五用例审计 P5）：口语泛称对「油车 vs 电车」例外——命中词全是泛称词
+     （电车/电动车/电池车 + 油车/燃油/汽油，无纯电/插混等具体形式词）时，
+     该问法业内通行口径＝「燃油 vs 新能源」全谱对比，展开为 B 类全 5 种；
+     字面枚举 [ICE,BEV] 会漏掉油混/插混/增程——恰是选能源版形式家族设计的中间家族。
+  4. 「新能源」→ B 类 [BEV,PHEV,EREV]（国家新能源口径，不含纯燃油/油混）；
+     v10.80.0：「油车 + 新能源」组合同理展开为 [ICE,PHEV,EREV,BEV]，避免字面落成单燃油 A 类。
   5. 完全没提能源（只说车型级别/价位，如「12-18万中型SUV前十」）
      → **默认 B 类跨能源全 5 种（ICE/HEV/PHEV/EREV/BEV，含油混）**，不问用户。
   6. 任何情况 needs_user_choice 恒为 False —— 禁止再用交互问题问用户选能源。
@@ -38,13 +43,26 @@ CROSS_KW = ["跨能源", "不同能源", "多种能源", "混排", "全能源", 
             "放在一起比", "放一起比", "放一起", "一起比"]
 NEW_ENERGY_KW = ["新能源"]
 
+# v10.80.0：口语泛称词——「油车 vs 电车」字面是 [ICE,BEV]，但口语语义是「燃油 vs 新能源」。
+# 只有命中词全部落在泛称集合内（无纯电/插混/增程/纯油等具体形式词）才展开全 5 种。
+GENERIC_PAIR_ICE = {"油车", "燃油", "汽油"}
+GENERIC_PAIR_BEV = {"电车", "电动车", "电池车"}
+
+
+def _generic_pair_only(hits):
+    """命中词是否全部为泛称对（油车侧 + 电车侧，无任何具体形式词）。"""
+    kws = {h.split("→")[0] for h in hits}
+    ice = kws & GENERIC_PAIR_ICE
+    bev = kws & GENERIC_PAIR_BEV
+    return bool(ice) and bool(bev) and kws <= (GENERIC_PAIR_ICE | GENERIC_PAIR_BEV)
+
 
 def norm_query(s):
     return str(s or "").lower().replace(" ", "")
 
 
 def extract_energies(q):
-    """返回 (能源集合, 命中来源)。强关键词优先；无强命中时裸混动/新能源兜底。"""
+    """返回 (能源集合, 命中来源)。强关键词优先；无强命中时裸混动/新能源兑底。"""
     q = norm_query(q)
     energies = set()
     hits = []
@@ -55,13 +73,18 @@ def extract_energies(q):
                 hits.append(f"{kw}→{p}")
                 break
     source = "强关键词"
+    # v10.80.0：「油车 + 新能源」组合——新能源侧并入三种形式，避免字面落成单燃油 A 类
+    # （如「油车和新能源怎么选」）。单独出现的新能源词仍走下方原口径。
+    if energies == {"ICE"} and any(k in q for k in NEW_ENERGY_KW):
+        energies |= {"BEV", "PHEV", "EREV"}
+        source = "油车+新能源口径(燃油+纯电/插混/增程)"
     if not energies:
         if any(k in q for k in NEW_ENERGY_KW):
             energies = {"BEV", "PHEV", "EREV"}
             source = "新能源口径(纯电+插混+增程)"
         elif "混动" in q:
             energies = {"HEV"}
-            source = "裸混动词兜底→油混"
+            source = "裸混动词兑底→油混"
     return energies, source, hits
 
 
@@ -77,7 +100,13 @@ def classify(query):
         reason = f"显式单一能源（{source}：{','.join(hits) or source}）→ A 类同能源榜"
     elif cross or len(energies) >= 2:
         board_type = "B"
-        if energies:
+        if energies and energies == {"ICE", "BEV"} and _generic_pair_only(hits):
+            # v10.80.0（五用例审计 P5）：口语泛称对「油车 vs 电车」＝「燃油 vs 新能源」全谱对比，
+            # 字面枚举 [ICE,BEV] 会漏掉油混/插混/增程（选能源版形式家族设计的中间家族）。
+            powers = ALL_POWERS[:]
+            reason = ("口语泛称对（油车vs电车＝燃油vs新能源）→ B 类跨能源全 5 种（含油混）；"
+                      "点名了纯电/插混等具体形式词的提问仍按字面枚举")
+        elif energies:
             powers = [p for p in ALL_POWERS if p in energies]
             reason = f"显式跨能源/多能源（{source}）→ B 类跨能源榜"
         else:
@@ -123,7 +152,11 @@ def selftest():
         ("2026年9月中型轿车前十",    "B", ALL_POWERS),
         ("不同能源中型SUV比较",      "B", ALL_POWERS),
         ("跨能源中型SUV打分",        "B", ALL_POWERS),
-        ("油车和电车放在一起比",      "B", ["ICE", "BEV"]),
+        # v10.80.0：口语泛称对展开全 5 种（原字面 [ICE,BEV] 会漏油混/插混/增程）
+        ("油车和电车放在一起比",      "B", ALL_POWERS),
+        ("没想好买油车还是电车",      "B", ALL_POWERS),
+        ("纯电和油车怎么选",          "B", ["ICE", "BEV"]),  # 点名纯电→仍按字面枚举
+        ("油车和新能源怎么选",        "B", ["ICE", "PHEV", "EREV", "BEV"]),  # 油车+新能源组合
         ("新能源中型SUV推荐",        "B", ["PHEV", "EREV", "BEV"]),  # 顺序按 ALL_POWERS
     ]
     ok = 0
