@@ -22,11 +22,12 @@
              price_min, price_max}],
     by_energy:{BEV:n,...}}
 
-级别/车身维度（v10.80.0，五用例审计 P4）：懂车帝接口实测无级别字段、series_type 参数无效，
-「20万级纯电轿车」这类问题此前会把 SUV 混进答案。修复：查询时 join levels.json
-（人工核验官方二级分类，canon 后缀兑底匹配），按 body_of_level 派生轿车/SUV/MPV；
-未覆盖车型计数披露（骨架态如实说「级别缓存未覆盖」，人工库回填后自动生效），
-绝不把未覆盖的车硬算进某个车身。
+级别/车身维度（v10.80.0，五用例审计 P4；v10.80.1 BUG-177 修路径）：懂车帝接口实测
+无级别字段、series_type 参数无效，「20万级纯电轿车」这类问题此前会把 SUV 混进答案。
+修复：查询时 join levels.json（人工核验官方二级分类，canon 后缀兑底匹配）——注意
+levels.json 在**项目根目录**（与 level_gate 读/auto_levels 写/runtime_data 骨架同源），
+按 body_of_level 派生轿车/SUV/MPV；未覆盖车型计数披露（骨架态如实说「级别缓存未
+覆盖」，人工库回填后自动生效），绝不把未覆盖的车硬算进某个车身。
 
 能源类型判定优先级：
   ① 该月纯电/插混/增程榜命中 → BEV/PHEV/EREV（榜单口径，最硬）；
@@ -100,9 +101,14 @@ def body_of_level(level: str | None) -> str | None:
 def _level_map() -> dict[str, str]:
     """levels.json（人工核验官方二级分类）→ {canon 名: 级别}。缺文件/空骨架返回空。
     匹配用 contracts.canon（剥 EV/纯电后缀）：销量榜叫法「海豹06EV」↔人工库键「海豹06」。
-    人工库未随包分发（零 JSON 铁律），骨架态返回空——过滤时如实披露未覆盖数。"""
+    人工库未随包分发（零 JSON 铁律），骨架态返回空——过滤时如实披露未覆盖数。
+
+    v10.80.1（BUG-177）：读 paths.ROOT/levels.json。levels.json 是 ROOT_JSON——
+    level_gate（级别口径单一真相源）读、auto_levels（唯一写路径）写、runtime_data
+    落空骨架，全部在项目根目录；v10.80.0 误用 paths.cat()（解析到 categories/，
+    该库永不在此），join 永远落空，级别/车身维度形同虚设。"""
     try:
-        d = json.load(open(str(paths.cat("levels.json")), encoding="utf-8"))
+        d = json.load(open(str(paths.ROOT / "levels.json"), encoding="utf-8"))
     except Exception:
         return {}
     from modules.contracts.model_names import canon

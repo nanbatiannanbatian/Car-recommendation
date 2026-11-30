@@ -2249,3 +2249,34 @@ orm() 不剥动力后缀、contracts.canon 会剥——
   上线门禁（铁律/全量回归/布局/包体检）由 sync_to_repo --apply 覆盖。
 
 > AI生成
+
+## v10.80.1 · BUG-177 级别库读取路径漂移（2026-11-30）
+
+### 为什么要改（v10.80.0 镜像到发布包时复查发现）
+五用例产出修复 v10.80.0 上线后，把剩余镜像落到发布包时复查数据链路，发现
+sales_index 的级别维度**实际不可用**：
+- levels.json 是 **ROOT_JSON**——level_gate（级别口径单一真相源，v10.69 根因修复）读
+  `paths.ROOT/levels.json`、auto_levels（唯一写路径）写 `paths.ROOT/levels.json`、
+  runtime_data 的空骨架也落在**项目根目录**；`paths.py` 的 CURATED_JSON/GENERATED_JSON/
+  BUILTIN 均不含 levels。
+- v10.80.0 的 `_level_map()` 误用 `paths.cat("levels.json")`——解析到 categories
+  子目录下的同名文件位置，**该库永不在此**→异常吞掉返回空 dict→join 永远落空。
+- 实测：开发树根目录有 10KB 级别库（81 条含 cls），修复前 `_level_map()` 返回 0 条；
+  「20 万级纯电轿车」过滤只剩「未覆盖」披露，级别/车身维度形同虚设。
+  这正是 v10.80.0 已知边界里「复跑 UC4 时需注意两处路径是否一致」那条预警的真身。
+
+### 改动
+- `modules/board/sales_index.py::_level_map`：读 `paths.ROOT / "levels.json"`
+  （与单一真相源同源）；模块头「级别/车身维度」段补位置说明。
+- `bug_regression::t177` 三重锁死：①源码锚点（sales_index 必须含
+  `paths.ROOT / "levels.json"`、不得残留 `paths.cat("levels.json")`，且 level_gate/
+  auto_levels 两锚点同在）；②BUILTIN 不得含 levels（防物化出第二可写副本）；③行为级
+  （根目录库有数据时 `_level_map()` 必须非空，键数≤库条目数）。负向探针
+  `NEG_TARGETS["t177"]` 抹掉路径锚点必须 FAIL。
+
+### 验收
+- `_level_map()` 实测 **0/81 → 79/81**（canon 归并去重后 79）。
+- bug 回归 **175/175**（新增 BUG-177）；失败回测 **121/121** 检出（含 t177 探针）。
+- 上线门禁（铁律/全量回归/布局/包体检）由 sync_to_repo --apply 覆盖。
+
+> AI生成

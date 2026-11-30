@@ -13,7 +13,7 @@ examples_en:
   - "Build a trustworthy ranking of EV sedans priced 15-20万"
   - "Compare crash test scores and battery specs of these two cars"
   - "Verify a model's official class and guide price"
-version: 10.80.0
+version: 10.80.1
 author: "nanbatiannanbatian"
 ---
 
@@ -153,9 +153,11 @@ python -m modules.board.sales_index --refresh                        # 强制重
 - 过期删除：只保留最近 `KEEP_MONTHS=3` 个月，更早的月份文件自动删除（`--prune` 可手动触发）。
 - 能源类型判定优先级：① 当月纯电/插混/增程榜命中（榜单口径）② 候选池人工标注 `tags.power`
   ③ 只在「全部榜」且池里没有 → 标「燃油/油混（未细分）」，**不硬猜**。
-- **级别/车身维度（v10.80.0 五用例审计）**：懂车帝接口实测无级别字段（`series_type` 参数无效），
-  问「20 万级纯电**轿车**」这类问题时必须 `--body 轿车`（或 `--level 中型SUV`）过滤——查询时
-  join `levels.json` 人工核验库（`contracts.canon` 后缀兜底匹配，销量榜叫法「海豹06EV」↔库键「海豹06」），
+- **级别/车身维度（v10.80.0 五用例审计；v10.80.1 BUG-177 修读取路径）**：懂车帝接口实测无级别字段
+  （`series_type` 参数无效），问「20 万级纯电**轿车**」这类问题时必须 `--body 轿车`（或 `--level 中型SUV`）
+  过滤——查询时 join `levels.json` 人工核验库（`contracts.canon` 后缀兑底匹配，销量榜叫法「海豹06EV」↔库键「海豹06」）。
+  levels.json 在**项目根目录**（与 level_gate 读/auto_levels 写/runtime_data 空骨架同源；
+  v10.80.1 修正：此前误用 paths.cat 解析到 categories/ 永读不到）。
   按 `body_of_level` 派生轿车/SUV/MPV/其它；**级别未核验的车型计数披露、不硬归任何车身**
   （人工库不随包，骨架态新装包如实报「级别缓存未覆盖」而非把 SUV 混进轿车答案）。
   例：`python -m modules.board.sales_index --query " " --energy 纯电 --body 轿车`。

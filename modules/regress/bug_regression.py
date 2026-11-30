@@ -197,6 +197,7 @@ CASES = [
     ("BUG-174", "口语「油车vs电车」被字面枚举[ICE,BEV]:漏掉油混/插混/增程恰是选能源版形式家族的中间家族→泛称对检测:命中词全为泛称词(电车/电动车/电池车+油车/燃油/汽油)展开全5种;具体形式词(纯电和油车)仍按字面;油车+新能源组合同理不落单燃油A类", "v10.80.0"),
     ("BUG-175", "form_narrative默认点名「最强一款」:v10.75.1拍板选能源版结论不点名最强车型,但引擎默认点名→直接调引擎出选能源版结论必踩坑(五用例实测UC2/UC3出现「最强一款长安启源Q06」)→默认name_best=False安全侧,完整交互榜(含打分主榜)显式传True", "v10.80.0"),
     ("BUG-176", "sales_index无级别维度:「20万级纯电轿车」把SUV混进答案(DCD接口无级别字段,series_type参数实测无效)→join levels.json人工库(canon后缀兑底)+body_of_level派生轿车/SUV/MPV+未覆盖计数披露,未核验车不硬归任何车身", "v10.80.0"),
+    ("BUG-177", "sales_index级别库读取路径漂移:levels.json是ROOT_JSON(level_gate读/auto_levels写/runtime_data骨架全在项目根),_level_map误用paths.cat→解析到categories/该库永不在此,join永远落空,有级别库也读不到,级别/车身维度形同虚设→改读paths.ROOT/levels.json与单一真相源同源+三锚点回归锁死", "v10.80.1"),
 ]
 
 
@@ -6123,6 +6124,45 @@ def t176():
     return "body_of_level 映射正确/未覆盖计数披露/CLI 过滤可用"
 
 
+def t177():
+    """BUG-177：sales_index 级别库读取路径漂移（v10.80.1）。
+
+    levels.json 是 ROOT_JSON：level_gate（级别口径单一真相源）读 paths.ROOT、
+    auto_levels（唯一写路径）写 paths.ROOT、runtime_data 空骨架也落 ROOT。
+    v10.80.0 的 _level_map 误用 paths.cat()（解析到 categories/，该库永不在此），
+    join 永远落空——有 10KB 级别库的开发树也读不到，级别/车身维度形同虚设。
+    """
+    from modules.board import sales_index as SI
+    # ① 读取位置必须与单一真相源 level_gate 同源：项目根（非 paths.cat→categories/）
+    src = _read("modules/board/sales_index.py")
+    assert 'paths.ROOT / "levels.json"' in src, "sales_index 未从 ROOT 读 levels.json"
+    assert 'paths.cat("levels.json")' not in src, "levels.json 误走 paths.cat（categories/ 永不存在）"
+    lg = _read("modules/engine/level_gate.py")
+    assert 'paths.ROOT / "levels.json"' in lg, "level_gate 路径锚点漂移（单一真相源被改）"
+    al = _read("modules/research/auto_levels.py")
+    assert 'LEVELS_PATH = os.path.join(HERE, "levels.json")' in al \
+        and "HERE = str(paths.ROOT)" in al, "auto_levels 唯一写路径漂移"
+    # ② paths.cat 物化名单（BUILTIN）不得含 levels——防物化出第二可写副本
+    bi = _read("modules/contracts/builtin_categories.py")
+    assert '"levels"' not in bi, "levels 不该进 BUILTIN（防 data/gen 第二副本）"
+    # ③ 行为级：_level_map 真能读到根目录库（开发树有真实库时非空；
+    #    空骨架/缺文件返回空不抛错——新装包/新克隆不受影响）
+    lm = SI._level_map()
+    assert isinstance(lm, dict), "_level_map 返回类型异常"
+    p = paths.ROOT / "levels.json"
+    if p.exists():
+        try:
+            d = json.load(open(p, encoding="utf-8")) or {}
+        except Exception:
+            d = {}
+        n_real = sum(1 for v in (d.get("levels") or {}).values()
+                     if (v.get("cls") if isinstance(v, dict) else v))
+        if n_real:
+            assert lm, "根目录级别库有数据但 _level_map 为空（读错路径）"
+            assert len(lm) <= n_real, "level_map 键数超过库条目数（不可能）"
+    return "ROOT 路径与 level_gate/auto_levels 三锚点同源/BUILTIN 无第二副本/根目录库真能读到"
+
+
 def t167():
     """BUG-167：插补标记只做了主榜总分构成（v10.74.6）。
 
@@ -6766,7 +6806,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177]
 
 
 def run():

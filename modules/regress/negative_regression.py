@@ -140,6 +140,9 @@ NEG_TARGETS = {
     "t163": ["COMPONENT_OF"],
     # v10.74.3：抹掉因果映射表，上下游又被拆成两个部件 → t164 必须 FAIL。
     "t164": ["CAUSAL_PAIRS"],
+    # v10.80.1（BUG-177）：抹掉 ROOT 路径锚点，sales_index 退回 paths.cat（读不到
+    # levels.json、级别维度失效），t177 的路径断言必须 FAIL。
+    "t177": ['paths.ROOT / "levels.json"'],
 }
 
 # 数据断言型：测试名 -> (文件路径, 车型/键, 篡改模式)
