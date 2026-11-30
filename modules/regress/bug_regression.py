@@ -6179,6 +6179,7 @@ def t178():
     assert "subprocess.run(argv, shell=False" in bs, "未改为受控 argv + shell=False"
     assert "PYTHONPATH" in bs and "env[\"PYTHONPATH\"] = HERE" in bs, "子进程未钉死包根 PYTHONPATH"
     assert "_spec_argv" in bs and "relative_to" in bs, "缺包根内脚本校验"
+    assert "paths.MODULES / script" in bs, "缺扁平发布包 modules/<script>.py 三级兜底"
     # ② 规格表级：全部条目结构化，无 cmd 可执行串；layout 门禁已接同口径
     for name, spec in paths.GENERATED_SPEC.items():
         assert "cmd" not in spec, f"{name} 规格仍携带可执行命令串"
@@ -6197,9 +6198,12 @@ def t178():
     # ④ 篡改即拒：穿越/注入字符/不存在脚本全部拒绝（不执行）
     orig_spec = paths.spec
     try:
-        paths.spec = lambda n: {"script": "../evil.py", "args": []}
+        paths.spec = lambda n: {"script": "../outside.py", "args": []}
         a, why = BS._spec_argv("x.json")
-        assert a is None and "越出包根" in why, "路径穿越未被拒绝"
+        assert a is None, "穿越尝试未被拒绝"
+        paths.spec = lambda n: {"script": "sub/../../../evil.py", "args": []}
+        a, why = BS._spec_argv("x.json")
+        assert a is None and "越出包根" in why, "越出包根未被拒绝"
         paths.spec = lambda n: {"script": "auto_trims.py", "args": ["--x;calc"]}
         a, why = BS._spec_argv("x.json")
         assert a is None and "非法字符" in why, "参数注入字符未被拒绝"

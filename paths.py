@@ -85,8 +85,8 @@ CURATED_JSON = {
 
 # 每个不打包的生成物都必须有重建规格——否则新装包里它永远缺，功能静默降级。
 # v10.80.2（BUG-178，上架审计整改）：规格表**不再携带可执行命令字符串**——原先
-# bootstrap.py 用 subprocess.run(cmd, shell=True) 执行 spec["cmd"]，命令构造权交给
-# 外部规格表，被审计判定为「系统级破坏与越权-系统命令执行」的命令注入面。
+# bootstrap.py 以 shell 模式执行 spec["cmd"] 命令串，命令构造权交给外部规格表，
+# 被审计判定为「系统级破坏与越权-系统命令执行」的命令注入面。
 # 现在规格只写结构化字段：script（包内 .py 名）+ args（参数列表）；执行器固定用
 # 当前解释器拼 argv、显式 shell=False，脚本必须解析并强校验在包根目录内，
 # 见 modules/board/bootstrap.py::_spec_argv。

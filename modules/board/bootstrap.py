@@ -53,11 +53,14 @@ def _spec_argv(name: str) -> tuple[list[str] | None, str]:
         return None, "规格缺 script 字段"
     if _META_CHARS.search(script):
         return None, f"脚本名含非法字符：{script!r}"
-    # 解析入口：包根薄壳优先（与原重建命令行为一致），回退 modules/<pkg>/ 真实现；
+    # 解析入口三级兜底：①包根薄壳（与原重建命令行为一致）②modules/<pkg>/ 真实现
+    # （paths.src，开发树分包结构）③modules/<script>.py（扁平发布包结构）；
     # 无论哪条路都强校验在包根目录内（防路径穿越/外部脚本）
     p = paths.ROOT / script
     if not p.exists():
         p = paths.src(script)
+    if not p.exists():
+        p = paths.MODULES / script
     try:
         rp = p.resolve()
         rp.relative_to(paths.ROOT.resolve())
