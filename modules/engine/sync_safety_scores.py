@@ -301,7 +301,11 @@ def build_ssot(sources: dict, out_path: str | None = None, dry_run: bool = False
         if str(model).startswith("_"):
             continue
         for r in (lst or []):
-            if r.get("field") != "cell_brand":
+            # verified_overrides 是多字段回填表（cls/power/price/cell_brand/crash…），
+            # 只有 crash 字段属于安全成绩域。原实现误取 cell_brand（电芯供应商）塞进
+            # SSOT：星海V6 的「欣旺达」被当碰撞成绩写回 crash 字段，既污染页面展示，
+            # 又触发碰撞展示门禁（v10.85 事故）。
+            if r.get("field") != "crash":
                 continue
             put(model, system="网查确认", basis="verified_web",
                 display=str(r.get("value") or ""), url=str(r.get("url") or ""),
@@ -393,7 +397,7 @@ def selftest() -> int:
                  "source_type": "official_published_decoded", "score": None},
             ], "conflicts": [{"systems": ["C-IASI", "C-NCAP"], "note": "多体系并列"}]},
             {"model": "测试车B", "scores": [
-                {"system": "网查确认", "basis": "verified_web", "display": "欣旺达",
+                {"system": "网查确认", "basis": "verified_web", "display": "C-NCAP 90.1%",
                  "source_type": "verified_web", "score": None},
             ], "conflicts": []},
         ],
@@ -421,7 +425,7 @@ def selftest() -> int:
         # ③ 不同体系不平均（score 仍是权威表给的 8.9，不是两体系混合）
         assert a["safety_score_value"] == 8.9, "跨体系混算了分值"
         # ④ verified_web 也可作主成绩
-        assert b["crash"] == "欣旺达" and b["safety_basis"] == "verified_web", \
+        assert b["crash"] == "C-NCAP 90.1%" and b["safety_basis"] == "verified_web", \
             f"verified_web 未生效: {b}"
         # ⑤ 无记录的车：状态说明剥离到 crash_status，crash 清空（不冒充成绩）
         assert c["crash"] is None, f"状态说明未剥离: {c.get('crash')!r}"
@@ -441,6 +445,17 @@ def selftest() -> int:
             os.remove(tmp)
         except OSError:
             pass
+    # ⑦ build_ssot 只收 crash 字段的网查确认：verified_overrides 是多字段表
+    #   （cell_brand/price/crash…），cell_brand（电芯供应商）不得混进安全成绩域。
+    #   2026-12-15 事故：星海V6 的「欣旺达」被当碰撞成绩写进 crash 列并触发展示门禁。
+    built = build_ssot({"verified": {
+        "测试车C": [{"field": "cell_brand", "value": "欣旺达", "url": "u", "date": "d"}],
+        "测试车D": [{"field": "crash", "value": "C-NCAP 88.8%", "url": "u2", "date": "d"}],
+    }}, dry_run=True)
+    bym = {e["model"]: e for e in built["entries"]}
+    assert "测试车C" not in bym, "cell_brand 不应进入安全成绩 SSOT"
+    assert any(s["display"] == "C-NCAP 88.8%" for s in bym["测试车D"]["scores"]), \
+        "crash 字段的网查确认未进入 SSOT"
     return 0
 
 

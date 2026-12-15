@@ -274,6 +274,15 @@ def main():
     else:
         log("  ! 投诉抓取失败，本月报告不带投诉区", logf)
 
+    # 4d 打分指纹打标：pipeline 出榜前要求候选池带当前打分代码+配置指纹（v9.7.36 门禁，
+    #    在 202610 出榜之后才加）。月度链路此前没有打标步骤，每次都在 pipeline 首步被拦。
+    #    候选池维度分来自人工基线 + 本步之前的官方对齐/安全回流，出榜前按当前口径打标。
+    cfg_path = str(paths.cat(f"{a.category}.json"))
+    ok, _ = run([PY, os.path.join(HERE, "score_fingerprint.py"),
+                 "--stamp", aligned, "--config", cfg_path], logf, timeout=120)
+    if not ok:
+        raise SystemExit("打分指纹打标失败，终止")
+
     # 5 出榜
     outdir = os.path.join(mdir, "out")
     cmd = [PY, os.path.join(HERE, "pipeline.py"),

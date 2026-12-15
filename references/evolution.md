@@ -2225,7 +2225,8 @@ orm() 不剥动力后缀、contracts.canon 会剥——
   宋Ultra 等）；DCD rank 接口实测无级别字段、series_type 参数无效。
 
 ### 方案（用户拍板「按审计建议直接改好提交代码」）
-- **F1** esolve_sid 归一化统一走 contracts/model_names.canon（保留精确命中优先+
+- **F1** 
+esolve_sid 归一化统一走 contracts/model_names.canon（保留精确命中优先+
   宁漏不错）；canon 余段阈值 3→1（单字基名「汉EV→汉」也是真车系，后缀词表本身限定
   动力后缀不会误切）。真实索引端到端复验：7 个失败名全部解析。
 - **F2** 路由增 _generic_pair_only 泛称对检测：命中词全为泛称词（电车/电动车/电池车+
@@ -2311,3 +2312,20 @@ sales_index 的级别维度**实际不可用**：
 - bug 回归 **176/176**；上线门禁（铁律/全量回归/布局/包体检）由 sync_to_repo --apply 覆盖。
 
 > AI生成
+
+## v10.80.3 · 月度四榜链路首跑断链根因修复（2026-12-15）
+
+### 为什么改
+202611 四榜月度任务首次在模块化后实跑，链路在 4 个地方被拦/污染：月初探测与销量/对齐/投诉/指纹步骤通过后，pipeline 依次被指纹门禁、adjust 门禁、碰撞展示门禁、级别口径门禁拦下；其中前三项定位为代码/数据根因并已修。
+
+### 改动
+- 根目录补齐 4 个兼容薄壳：fetch_dcd_sales.py / sync_cncap.py / spec_facts.py / score_fingerprint.py（v10.0 模块化遗漏，monthly.py 与文档按 HERE/xxx.py 调用）。
+- sync_cncap.py 默认 --scores 由模块目录改为 paths.root()（cncap_scores.json 在项目根）。
+- monthly.py 在出榜前增加 score_fingerprint.py --stamp <aligned> --config <category> 步骤（门禁 v9.7.36 在 202610 出榜后才加）。
+- sync_safety_scores.build_ssot：verified_overrides 只收 field=="crash" 的网查确认（原来误收 cell_brand，星海V6「欣旺达」被当碰撞成绩）；清除 safety_scores.json 中误写的星海V6 电芯条目；selftest 增加正反向断言。
+- baseline_car_ev.json：11 款无 adjust_reason 的旧人工 adjust 按 v25 已拍板口径（见 build_midsedan_pool_202611.py）清零并写入 adjust_reason。
+- layout_regress 新增「monthly 子进程入口存在」门禁（从 modules/board/monthly.py 提取 os.path.join(HERE,"*.py") 并验根目录存在）。
+
+### 验收
+- layout 18/18、bug 176/176、sync_safety_scores selftest 通过。
+- 202611 出榜仍被级别口径门禁拦截：24 款候选无 levels.json 官方级别缓存（auto_levels 联网 9 款仅补 1 款海豹06EV），按规程不拼旧数据、不手写未核验级别，如实报告失败。

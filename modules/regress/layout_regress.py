@@ -90,6 +90,21 @@ def check_root_thin() -> None:
     check("薄壳转发目标均存在", not broken, "；".join(broken))
 
 
+def check_monthly_entrypoints() -> None:
+    """monthly.py 以子进程调用的根级脚本入口必须存在。
+
+    2026-12-15 事故：v10.0 模块化后根目录漏了 fetch_dcd_sales.py / sync_cncap.py /
+    spec_facts.py 三个薄壳，monthly.py 仍按 os.path.join(HERE, "xxx.py") 调用，
+    月度出榜第一次执行就在趋势销量步骤硬失败。check_root_thin 只查「已存在的薄壳
+    转发目标在不在」，查不出「调用方要的薄壳根本不存在」，故单独补这一条。
+    """
+    src = (paths.MODULES / "board" / "monthly.py").read_text(encoding="utf-8")
+    refs = sorted(set(re.findall(r'os\.path\.join\(HERE,\s*"([\w\-]+\.py)"\)', src)))
+    missing = [r for r in refs if not (paths.ROOT / r).exists()]
+    check("monthly 子进程入口存在", not missing,
+          "monthly.py 调用但根目录缺失的脚本：" + "、".join(missing))
+
+
 def check_direction() -> None:
     bad, exc_used = [], []
     for pkg in PKGS:
@@ -259,6 +274,7 @@ def main() -> int:
     print("模块结构回归（layout_regress v10.0）")
     print("=" * 60)
     check_root_thin()
+    check_monthly_entrypoints()
     check_direction()
     check_contracts_pure()
     check_rebuildable()

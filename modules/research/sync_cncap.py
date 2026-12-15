@@ -31,6 +31,9 @@ import statistics
 import sys
 
 
+import paths
+
+
 def safety_from_pct(pct):
     """综合得分率 → 0–10 分。**统一走契约层**（原实现自带一套 cap 10/floor 6，
     与 official_safety_scores.json 的 cap 9.3 不一致，95%+ 高分段会给出不同分）。
@@ -43,8 +46,7 @@ def safety_from_pct(pct):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--candidates", required=True)
-    ap.add_argument("--scores", default=os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "cncap_scores.json"))
+    ap.add_argument("--scores", default=str(paths.root("cncap_scores.json")))
     ap.add_argument("--out", help="输出路径（默认覆盖输入）")
     ap.add_argument("--fill-mode", choices=("median", "blend", "manual"), default="blend",
                     help="无成绩车的安全分口径：median=纯中位插补（该维趋同、权重失效，仅作对照）；"
