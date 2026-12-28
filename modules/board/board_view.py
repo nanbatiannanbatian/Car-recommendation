@@ -107,7 +107,7 @@ BLOCKS = [
 # v9.6.0：主榜单表多列（参考用户上传的优秀榜单，去掉气囊列）
 # 每项 (表头, 取值函数)；取值函数 (row, by_model, grades) -> 字符串
 MAIN_BOARD_COLUMNS = [
-    "rank", "model", "trim", "price", "sales", "total", "tier",
+    "rank", "model", "trim", "price", "ppw", "sales", "total", "tier",
     # 2026-11-21：主榜直接展示权威碰撞成绩（用户要求「有成绩的要看得见」）。
     # 展示的是 crash 字段解析出的体系+成绩；「在测」= 已抽车未出成绩；「—」= 无成绩。
     "crash",
@@ -390,6 +390,7 @@ def car_verdict(row: dict, cand: dict, meta: dict | None = None) -> dict:
 
 MAIN_COL_LABELS = {
     "rank": "#", "model": "车型", "trim": "评分配置", "price": "指导价(万)",
+    "ppw": "每万元产品力",
     "sales": "趋势月销", "total": "加权分", "tier": "档位", "evidence": "证据",
     # 2026-11-21：原列名"周期"含义不清（用户问「周期-是什么意思」）——
     # 该列装的是生命周期状态（新车爬坡/在售/已停产…），不是"保养周期"。
@@ -586,6 +587,12 @@ def main_cell(key: str, row: dict, cand: dict, grade: str = "") -> str:
         t = row.get("trim") or cand.get("trim") or {}
         p = (t.get("price") if isinstance(t, dict) else None) or cand.get("price")
         return f"{p}" if p not in (None, "") else "—"
+    if key == "ppw":
+        # v10.81.1：账面效率（每万元买到的产品力分）事实参考列，不计分、不改排名。
+        # 低价档天然更高，跨档可比；与 value（同价位档内相对分）回答不同问题。
+        vr = cand.get("value_residual") or {}
+        v = vr.get("ppw")
+        return f"{float(v):.3f}" if isinstance(v, (int, float)) else "—"
     if key == "sales":
         v = fr.get("趋势月销")
         if v in (None, "—", ""):

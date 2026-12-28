@@ -596,7 +596,7 @@ __EXTRA_HEAD__
       <h2>方法、默认值与数据边界</h2>
       <div class="two">
         <div>
-          <p><b>打分逻辑：</b>综合分 = 产品力主分 + 软调节（封顶±10）+ 硬条件惩罚（全额、不封顶）。产品力用统一 8 维框架（动力总成18%/安全16.2%/智驾13.5%/空间12.6%/性价比11.7%/质量品控10%/操控9%/车机座舱9%）×10。硬条件触发时扣大分并<b>降一档</b>（T1→T2→T3）、车型旁标红警示：无桩纯电(−15)、极寒+低价纯电(−12)、短持有纯电(−8)、长途续航不足(−10)、限牌油车(−8)、营运油车(−10)、<b>限牌京沪·插混增程无绿牌优势(−8：北京插混增程按油车管理需燃油指标、上海插混无免费绿牌)</b>。<b>纯电优先原则</b>：无硬条件冲突的纯电车型 +0.5——「纯电尽量纯电，条件不符再扣分」的代码化。<b>换电车型</b>相反：无桩/极寒/短持有/长途场景给正分（据网搜共识：3分钟补能、电池恒温、车电分离保值）。</p>
+          <p><b>打分逻辑：</b>综合分 = 产品力主分 + 软调节（封顶±10）+ 硬条件惩罚（全额、不封顶）。产品力用统一 8 维框架（动力总成18%/安全16.2%/智驾13.5%/空间12.6%/性价比11.7%/质量品控10%/操控9%/车机座舱9%）×10。硬条件触发时扣大分并<b>降一档</b>（T1→T2→T3）、车型旁标红警示：无桩纯电(−15)、极寒+低价纯电(−12)、短持有纯电(−4)、长途续航不足(−10)、限牌油车(−8)、营运油车(−10)、<b>限牌京沪·插混增程无绿牌优势(−8：北京插混增程按油车管理需燃油指标、上海插混无免费绿牌)</b>。<b>纯电优先原则</b>：无硬条件冲突的纯电车型 +0.5——「纯电尽量纯电，条件不符再扣分」的代码化。<b>换电车型</b>相反：无桩/极寒/短持有/长途场景给正分（据网搜共识：3分钟补能、电池恒温、车电分离保值）。正向缓解只加不减、<b>不降档</b>，也不计入「硬条件车」；逐条件判定直接引用实际硬条件条目的标签与分值，不另写一套分值文案。</p>
           <p><b>物理续航模型（透明可核，功率式）：</b><code>驱动功率 P(v)=m·g·Crr·v + ½ρ·CdA·v³</code>（滚阻 + 风阻，风阻按 v³ 走）；<code>场景电耗 =（P/η + 附件kW×1000）/(10·v)</code>；<code>有效续航 = 电量×可用SOC ÷ 场景电耗 ×100</code>。<b>每车只用它自己的整备质量与 CdA（Cd×迎风面积）</b>，所以大车/高风阻车高速自然更费，不再靠统一经验倍率；<b>空调以「千瓦」进入</b>（PTC 3–5kW、热泵按温度档 0.55/0.70/0.86 折算），因此暖风在低速吃亏、高速影响小——这才符合实测。冬季拆两层：电池活性（−10℃ +4%、−20℃ +9%、极寒 +16%）与暖风功率，互不重复计算。<b>可用电量按标称 94%</b>（BMS 上下保留 + 不跑空）。全局标定系数 <code>1.14</code> 来自 39 款「声明电耗 + 整备质量 + Cd」的车（median(声明/物理@30km/h)），吸收工况开销而不是逐车拟合。实测对照：市区约 0.85–0.90、100km/h 约 0.70、120km/h 约 0.55–0.60、−10℃ 综合约 0.70（PTC 0.5–0.6 / 热泵 0.75）、−20℃ 约 0.45（雪地再低 5–8 点）；缺风阻的车按 CdA/吨中位 0.314、缺整备质量的车按自家电耗回归反解质量并标注。<b>120km/h 定速</b>比本页 over60（按中国高速实际均速 105km/h）再低约 10%。<b>山区/高原不在模型内</b>：路线级爬坡差异请自行上浮预期。</p>
         </div>
         <div>
@@ -742,7 +742,7 @@ function renderForm(rows,cond){
         '<span style="margin-left:auto;font-size:10.5px;color:#5b6470">均分</span></div>'+
         '<div class="fc-avg">'+f.avg.toFixed(1)+'</div>'+
         '<div class="fc-sub">池内 '+f.n+' 款 · 场景调节均值 '+(f.avg_adj>0?'+':'')+f.avg_adj.toFixed(2)+
-        (f.hard?' · <span style="color:#b42318">'+f.hard+' 款硬条件</span>':' · 无硬条件')+
+        (f.hard?' · <span style="color:#b42318">'+f.hard+' 款硬条件惩罚</span>':' · 无硬条件惩罚')+
         '<br>最强一款：'+f.best+'</div></div>';
     }).join('');
   }
@@ -781,7 +781,7 @@ function render(){
     const adjSoft=Math.max(-10,Math.min(10,soft*scale));
     const adj=adjSoft+hardTotal;
     const capped=Math.abs(soft*scale)>10;
-    const hardDown=a.hard.some(h=>h.downgrade);
+    const hardDown=a.hard.some(isPenaltyHard);
     const rc=rangeCalc(c,cond);
     const tc=tco(c,cond);
     // 档位：基础按综合分，触发硬条件降一档
@@ -834,11 +834,14 @@ function render(){
         (it.pt>0?'+':'')+(it.pt||0)+'</span></div>').join('')
         :'<div class="r">未触发调节项</div>';
     const cap=r.capped?'<div class="cap">注：软调节已封顶至 ±10</div>':'';
-    const hardHtml=r.hard.length?('<div class="cap" style="color:#b42318"><b>硬条件：</b>'+
-      r.hard.map(h=>'· '+h.label+' ('+(h.pt>0?'+':'')+h.pt+')：'+h.reason+(h.downgrade?' [已降档]':'')).join('<br>')+'</div>'):'';
+    const penHard=r.hard.filter(isPenaltyHard), reliefHard=r.hard.filter(h=>!isPenaltyHard(h));
+    const hardHtml=(penHard.length?'<div class="cap" style="color:#b42318"><b>硬条件惩罚：</b>'+
+      penHard.map(h=>'· '+h.label+' (−'+Math.abs(h.pt)+')：'+h.reason+(h.downgrade?' [已降档]':'')).join('<br>')+'</div>':'')+
+      (reliefHard.length?'<div class="cap" style="color:#1a7f37"><b>换电缓解（正向，不降档、不计硬条件车）：</b>'+
+      reliefHard.map(h=>'· '+h.label+' (+'+h.pt+')：'+h.reason).join('<br>')+'</div>':'');
     // 车型名旁的警示/换电徽章 + 逐条件判定徽章（非适配项，最多3枚）
     const badges=(r.swap?'<span style="display:inline-block;background:#e7f4ea;color:#1a7f37;border-radius:4px;font-size:9.5px;padding:0 5px;margin-left:5px">换电</span>':'')+
-      (r.hard.some(h=>h.downgrade)?'<span style="display:inline-block;background:#fbe9e7;color:#b42318;border-radius:4px;font-size:9.5px;padding:0 5px;margin-left:5px">⚠硬条件不符</span>':'')+
+      (r.hard.some(isPenaltyHard)?'<span style="display:inline-block;background:#fbe9e7;color:#b42318;border-radius:4px;font-size:9.5px;padding:0 5px;margin-left:5px">⚠硬条件不符</span>':'')+
       verdictChips(r.verdicts);
     const tierCls=r.tier==='T1'?'t1':(r.tier==='T2'?'t2':'t3');
     tr.innerHTML=
@@ -901,4 +904,3 @@ __EXTRA_TAIL__
 
 if __name__ == "__main__":
     build()
-

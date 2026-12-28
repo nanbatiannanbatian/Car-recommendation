@@ -200,6 +200,7 @@ CASES = [
     ("BUG-177", "sales_index级别库读取路径漂移:levels.json是ROOT_JSON(level_gate读/auto_levels写/runtime_data骨架全在项目根),_level_map误用paths.cat→解析到categories/该库永不在此,join永远落空,有级别库也读不到,级别/车身维度形同虚设→改读paths.ROOT/levels.json与单一真相源同源+三锚点回归锁死", "v10.80.1"),
     ("BUG-178", "bootstrap重建执行命令注入面(上架审计驳回):subprocess.run(cmd,shell=True)执行paths.spec()命令串,命令构造权交外部规格表→规格表改结构化script/args(无可执行命令串),执行器固定sys.executable+包根内.py校验+参数列表直传shell=False,篡改样本(路径穿越/注入字符/不存在)全拒", "v10.80.2"),
     ("BUG-179", "性价比分母错配主榜评分配置:取trim_annotate.best_trim(逐配置最高分高配)当ppw分母,与产品力/主榜指导价非同一配置(MG07 12.69→14.99、奥迪E5 23.59→26.99错进>25万档、Model3 23.55→25.95错进>25万档)→scoring_price优先候选池trim.price,仅缺失/非数值回退best_trim→price_guide[0],三车性价比倒挂消失", "v10.81.0"),
+    ("BUG-180", "跨价位性价比只见档内value、不见账面效率ppw:summary只留档中位与value调整量,读者看不到低价档每万元产品力天然更高(实测≤15万0.710 vs >25万0.277,2.57倍),易把跨档不可比的value当绝对性价比→score_rows透传value_residual+summarize落盘detail/bins_n+报告/页面并列ppw列与四档中位参考线,value算法不动(仍档内残差防低价偏置)", "v10.81.1"),
 ]
 
 
@@ -6289,6 +6290,48 @@ def t179():
     return "评分配置价命中主榜口径/档位正确/性价比倒挂消除/回退链与源码双锁"
 
 
+def t180():
+    """BUG-180：跨价位性价比须同时展示账面效率 ppw 与档内相对 value（v10.81.1）。"""
+    from modules.engine import value_residual as VR
+    from modules.engine import leaderboard as LB
+    from modules.board import board_view as BV
+
+    w = {k: 1.0 for k in VR.PROD_DIMS}
+    cfg = {"dimensions": [{"key": k, "label": k, "weight": 1.0 / len(w)} for k in w]}
+    prices = [("低价A", 10.0), ("低价B", 12.0), ("低价C", 14.0),
+              ("高价A", 20.0), ("高价B", 22.0), ("高价C", 24.0)]
+    cands = [{"model": m, "trim": {"name": "评分配置", "price": p},
+              "price_guide": [p], "scores": {k: 8.0 for k in w}} for m, p in prices]
+    pm = VR.scoring_price_map(cands)
+    rep = VR.apply(cands, weights=w, price_map=pm)
+    summ = VR.summarize(rep)
+    assert len(summ["detail"]) == 6 and summ["bins_n"]["≤15万"] == 3, \
+        f"ppw 明细/档样本数未落盘: {summ.get('bins_n')}"
+    assert summ["bins"]["≤15万"] > summ["bins"]["20-25万"], "低价档账面效率应更高"
+    assert abs(cands[0]["value_residual"]["ppw"] - 0.8) < 1e-6, "ppw 计算错误"
+
+    rows = LB.score_rows(cands, cfg)
+    r0 = next(r for r in rows if r["model"] == "低价A")
+    assert abs(r0["value_residual"]["ppw"] - 0.8) < 1e-6, "score_rows 未透传 value_residual"
+    assert BV.main_cell("ppw", r0, r0) == "0.800", "页面主榜 ppw 列取值错误"
+    assert BV.main_cell("ppw", {"model": "X"}, {"model": "X"}) == "—", "无 ppw 应显示 —"
+
+    txt = LB.top_table(cands, cfg, n=6, use_ci=False)["report"]
+    assert "| 每万元产品力 |" in txt and "0.800" in txt, "报告主榜缺 ppw 列/数值"
+    assert "各价位档每万元产品力" in txt and "跨档不可直比" in txt, "报告缺档中位与跨档口径说明"
+
+    # 反向注入：改动 ppw 后展示必须跟随，证明不是硬编码
+    cands[0]["value_residual"]["ppw"] = 9.999
+    assert BV.main_cell("ppw", cands[0], cands[0]) == "9.999", "反向注入未反映到展示"
+    assert "9.999" in LB.top_table(cands, cfg, n=6, use_ci=False)["report"], "报告未读新 ppw"
+    # 档中位必须与 value 实际锚同源（子榜读全榜快照锚时不能另从本池现算 ppw 重拟合）
+    for c in cands:
+        c["value_residual"]["bin_mean_ppw"] = 0.555
+    assert "| 0.555 |" in LB.top_table(cands, cfg, n=6, use_ci=False)["report"], \
+        "报告档中位未取 value 实际锚"
+    return "账面效率ppw与档内相对value分列展示/四档中位同源落盘/跨档不可比说明/反向注入生效"
+
+
 def t167():
     """BUG-167：插补标记只做了主榜总分构成（v10.74.6）。
 
@@ -6932,7 +6975,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180]
 
 
 def run():

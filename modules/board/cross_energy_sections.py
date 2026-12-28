@@ -242,7 +242,11 @@ def sections_html(rows, meta=None):
     # ③ 打分主榜（定稿综合榜 top10）
     mrows = []
     for r in top:
-        hard = "；".join(f"{h['label']}({h['pt']:+.0f})" for h in r["hard"]) or "—"
+        # 主榜「硬条件」列同时披露惩罚与正向缓解，但语义分开：缓解不是硬条件不符
+        hard = "；".join(
+            (f"{h['label']}({h['pt']:+.0f})" if ENG.is_penalty_hard(h)
+             else f"缓解·{h['label']}({h['pt']:+.0f})")
+            for h in r["hard"]) or "—"
         mrows.append(
             f"<tr><td class='num'>{r['rank']}</td><td><b>{_esc(r['model'])}</b></td>"
             f"<td>{POWER_CN.get(r['power'], r['power'])}</td>"
@@ -253,7 +257,7 @@ def sections_html(rows, meta=None):
             f"<td style='font-size:11px'>{_esc(hard)}</td></tr>")
     sec("main_board",
         "<div class='note'>定稿综合榜（给定画像下服务端计算）：综合分 = 产品力 + 场景调节(软封顶±10 + 硬条件全额)。"
-        "硬条件触发车已降档并标红（见逐条件判定区块）。完整交互探索见页面中部推演器。</div>"
+        "硬条件惩罚触发车已降档（见逐条件判定区块）；换电正向缓解只加分、<b>不降档</b>、不计入硬条件车。完整交互探索见页面中部推演器。</div>"
         "<table><thead><tr><th>#</th><th>车型</th><th>能源</th><th>产品力</th><th>场景调节</th>"
         "<th>综合分</th><th>档位</th><th>有效续航(km)</th><th>硬条件</th></tr></thead><tbody>"
         + "".join(mrows) + "</tbody></table>")
@@ -327,17 +331,20 @@ def sections_html(rows, meta=None):
 
     # ⑥ 推荐结论
     rec = top[0] if top else None
-    warn = [r for r in rows if r["hard"]]
+    warn = [r for r in rows if any(ENG.is_penalty_hard(h) for h in r["hard"])]
     rec_txt = ""
     if rec:
         v = rec.get("verdicts") or {}
         n_fit = sum(1 for f in v if v[f][0] == "适配")
+        pen = [h for h in rec["hard"] if ENG.is_penalty_hard(h)]
+        rel = [h for h in rec["hard"] if not ENG.is_penalty_hard(h)]
         rec_txt = (
             f"<p>在<b>{_esc(prof_src)}</b>下，本池综合分居首：<b>{_esc(rec['model'])}</b>"
             f"（{POWER_CN.get(rec['power'], '')}，产品力 {rec['product']:.1f} + 场景调节 {rec['adj']:+.1f} "
             f"= 综合分 <b>{rec['composite']:.1f}</b>，{rec['tier']}）。</p>"
             f"<p>逐条件判定：{n_fit}/{len(v)} 项核心条件适配；"
-            + ("无硬条件冲突。" if not rec["hard"] else "硬条件：" + "；".join(h["label"] for h in rec["hard"]) + "。")
+            + ("无硬条件冲突。" if not pen else "硬条件：" + "；".join(f"{h['label']}({ENG.fmt_pt(h['pt'])})" for h in pen) + "。")
+            + ("换电正向缓解：" + "；".join(f"{h['label']}({ENG.fmt_pt(h['pt'], 1)})" for h in rel) + "（只加分、不降档，不计入硬条件冲突）。" if rel else "")
             + f"8 年持有成本测算约 {(rec.get('tco') or {}).get('tco_8y', 0)/10000:.1f} 万元。</p>")
     warn_txt = "".join(
         f"<tr><td><b>{_esc(r['model'])}</b></td><td>{POWER_CN.get(r['power'], '')}</td>"
@@ -442,8 +449,10 @@ def sections_html(rows, meta=None):
     sec("method_boundary",
         "<div class='method'>①能源形式由 energy_router 自动判定（禁止问用户）；混合池必须带 usage_profile 前置画像。"
         "②产品力 8 维证据驱动、统一刻度（动力总成18%：电车三电/油车三大件/混动两者），查不到给中性 7.0 不编造。"
-        "③场景调节 11 项用车条件：软调节封顶±10；硬条件 7 条（无桩纯电−15/极寒低价纯电−12/短持有纯电−8/"
-        "长途续航不足−10/限牌油车−8/营运油车−10/限牌京沪插混增程−8）全额计入+降档+红标；纯电优先原则（无硬条件冲突纯电+0.5）。"
+        "③场景调节 11 项用车条件：软调节封顶±10；硬条件 7 条（无桩纯电−15/极寒低价纯电−12/短持有纯电−4/"
+        "长途续航不足−10/限牌油车−8/营运油车−10/限牌京沪插混增程−8）全额计入+降档+红标；"
+        "换电车型在无桩/极寒/短持有/长途四场景获得正向缓解（+2.5/+1.5/+1.5/+1.0），只加分、不降档、不计入硬条件车；"
+        "逐条件判定与资格统计均从实际硬条件条目派生（不再另写静态分值）。纯电优先原则（无硬条件冲突纯电+0.5）。"
         "条件表两轮精简：先删夏季气温/驾驶风格/空调/停放环境/驻车用电/露营/电价档（单项最大影响≤2 分或完全不改分数）；"
         "再删地形（路线级平均算不准，改为提示自行上浮电耗 10~25%）与方盒子造型（改由车型自身风阻承担，"
         "并在车身形式筛选里区分轿车/SUV/MPV/越野车/方盒子SUV）；"
@@ -572,7 +581,6 @@ def selftest():
 
 if __name__ == "__main__":
     selftest()
-
 
 
 

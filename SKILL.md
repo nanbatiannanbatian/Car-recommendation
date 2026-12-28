@@ -13,7 +13,7 @@ examples_en:
   - "Build a trustworthy ranking of EV sedans priced 15-20万"
   - "Compare crash test scores and battery specs of these two cars"
   - "Verify a model's official class and guide price"
-version: 10.81.0
+version: 10.81.1
 author: "nanbatiannanbatian"
 ---
 
@@ -465,7 +465,7 @@ python3 pipeline.py --category <categories/下的配置ID> \
 ### 三、评分公式与权重口径
 - **【铁律】销量权威回填 + 全榜值标 ≤上界**：出榜前逐月抓懂车帝三口径（纯电/插混/全部），纯电命中＝逐月中位，只全部榜命中＝车系合计上界（页面 ≤N 不参与分位）；差 ≥2 倍或 ≥3000 记 dispute。
 - **【口径】三电＝电池/电机/电控三组**：纯电榜三电权重 25%（跨能源榜 18%）；电机功率 <200kW 中性、≥200 分档加分；智驾权重 8%（页面动态读权重、≤10% 显示原因提示）。
-- **【能力】性价比＝价格残差法**：产品力（剔 value 七维归一）÷指导价＝ppw，固定价格档内 value＝8.0+clamp((ppw/档均−1)×12,±1.5)+保值率微调；`value_residual.delta_for` 唯一公式。
+- **【能力】性价比＝同价位段价格残差法**：产品力（剔 value 与 holding_cost 后按权重归一）÷评分配置价＝ppw（账面效率，低价档天然更高，跨档可比）；固定价位档（≤15/15-20/20-25/>25 万）内 value＝8.0+clamp((ppw/本档 ppw 中位−1)×3,±1.5)，档内<3款回退全池中位，保值率不进此格；`value_residual.delta_for` 唯一公式，value 是档内相对分、跨档不可直比。
 - **【能力】电耗车重归一残差**：对(车重→电耗)回归取残差调整，避免冤枉重车；只调 powertrain 一维，缺数据回退中位兜底。
 - **【能力】三电软上限**：`spec_score.soft_ceiling` 唯一上限（渐近 9.5），规则/逐配置/主榜三链路共用，杜绝满分。
 - **【口径】离地间隙进安全**（≥175mm +0.3/<150 −0.3，SSOT 带来源），四驱不加安全分；纯 OTA 召回跳过扣分、物理/混合仍扣；PPH 样本收缩 `n/(n+50)`。

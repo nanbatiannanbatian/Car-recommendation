@@ -447,8 +447,23 @@ def render(data, summary, title, as_of):
                  '只是不在本期取证样本内。展示的 1–10 名是分数排序，'
                  '名次可信度以报告「同档组」为准，能不能买以「三档」为准。</div>')
 
+    # v10.81.1：各价位档「每万元产品力」中位参考线（账面效率，跨档可比；value 是档内相对分）
+    _vr_bins = ((summary or {}).get("value_residual") or {}).get("bins") or {}
+    _ppw_bins_txt = ""
+    if len(_vr_bins) >= 2:
+        _ppw_bins_txt = (
+            '<div class="rule"><b>不同价位段怎么比性价比：</b>主榜「每万元产品力」列是账面效率'
+            '（产品力÷评分配置价），<b>低价档天然更高</b>——本池各档中位：'
+            + "、".join(f"{e(k)} <b>{float(v):.3f}</b> 分/万" for k, v in _vr_bins.items())
+            + '（边际收益递减＋规模经济，跨档可比）。而「性价比」列（value）是'
+            '<b>同价位档内相对分</b>：各档以本档中位为 8.0 中性，<b>跨档不可直比</b>；'
+            '这样既不让「便宜」本身自动加分（防清库车霸榜），也保留账面效率这个客观事实。'
+            '预算固定看同档 value，想看绝对硬件看纯产品力总榜。</div>')
+
     # ---- lede（注册区块，文案统一在 board_view）
     if "lede" in ids:
+        if _ppw_bins_txt:
+            H.append(_ppw_bins_txt)
         H.append(f'<p class="lede">打分主榜是唯一权威名次来源（{_n_dim} 维加权）；事实指标降级为'
                  '<b>参考列 · 不计分</b>；纯产品力榜为并列辅助视角，不改主榜名次。</p>'
                  '<div class="rule"><b>三条规则：</b>① 主榜＝打分榜，唯一权威名次；'
@@ -525,8 +540,9 @@ def render(data, summary, title, as_of):
                      if _vdim and isinstance(_vdim.get("weight"), (int, float)) else "约一成")
             _cross_band_txt = (
                 ' <b style="color:#b42318">⚠ 跨价位提示：</b>本榜为全价位混排，含「性价比」维度'
-                f'（权重 {_vpct}），价格越高该项天然越低——<b>高价车总分偏低≠产品力更弱</b>；'
-                '「不看价格比硬件」请看下方「纯产品力总榜」。')
+                f'（权重 {_vpct}），它按<b>同价位档内残差</b>计分、<b>跨档不可直比</b>；'
+                '账面效率（每万元产品力）低价档天然更高但不直接加分，'
+                '<b>跨档总分高低≠产品力强弱</b>；「不看价格比硬件」请看下方「纯产品力总榜」。')
         H.append('<div class="stability-tip"><b>怎么读这张榜：</b>同档位内各行已用底色分组——'
                  '<b>第二档是「按偏好取舍组」，组内名次会随算法权重变动，请勿严格按数字先后选车</b>，'
                  '结合档位、评价与逐配置对比做决定。' + _tau_txt + '。'
@@ -664,6 +680,13 @@ def render(data, summary, title, as_of):
                     H.append(f"<td class='ref c-trim'>{e(val)}{cf_flag}</td>")
                 elif k == "price":
                     H.append(f"<td class='c-price'>{e(val)}</td>")
+                elif k == "ppw":
+                    _vr = cand.get("value_residual") or {}
+                    _b, _med = _vr.get("bin"), _vr.get("bin_mean_ppw")
+                    _tip = (f"账面效率：{_n_prod} 维产品力÷评分配置价；{_b} 档中位 {float(_med):.3f} 分/万"
+                            if isinstance(_med, (int, float)) else "账面效率：产品力÷评分配置价")
+                    _tip += "；按主榜评分配置固定计算、不随交互预览变动，跨档可比（性价比列 value 才是档内相对分）"
+                    H.append(f"<td class='ref c-ppw' title=\"{e(_tip)}\">{e(val)}</td>")
                 elif k == "cell_brand":
                     H.append(f"<td class='ref c-cell'>{e(val)}</td>")
                 elif k == "sales":

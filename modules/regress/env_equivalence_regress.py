@@ -5,7 +5,7 @@
 定稿结论不可服务端复现、不可 Python 审计。v10.52.0 起规则单一事实源 =
 modules/envscore/engine.py，engine.js 是浏览器交互镜像。本回归用 node 实跑 engine.js
 与 Python engine 对同一批 fixtures × 画像，断言：
-  adjust 软+硬分项/合计、rangeCalc 续航、tco 8年合计、verdicts 级别 全部一致——
+  adjust 软+硬分项/合计、rangeCalc 续航、tco 8年合计、verdicts 级别+完整理由文本 全部一致——
 防两套口径漂移（项目"禁止两处系数"纪律的环境分版）。
 
 运行：python env_equivalence_regress.py（内部调 node，缺 node 时跳过并提示）
@@ -88,8 +88,8 @@ def phys_json():
                  "volt": ERM.VOLTAGE_MULT, "road": ERM.ROAD_CRR_MULT,
                  "tire": ERM.TIRE_PRESSURE_MULT, "tireType": ERM.TIRE_TYPE_MULT, "load": ERM.LOAD_MULT},
         "drive": ERM.DRIVE_MULT, "volt": ERM.VOLTAGE_MULT,
-        "swapAdv": {"no_charger": {"gain": 2.5, "reason": ""}, "short_hold": {"gain": 1.5, "reason": ""},
-                    "cold": {"gain": 1.5, "reason": ""}, "longtrip": {"gain": 1.0, "reason": ""}},
+        # 与 build_energy_compare.build() 的注入一致：直接取引擎 SWAP_ADVANTAGE（含真实 reasons）
+        "swapAdv": ENG.SWAP_ADVANTAGE,
         "tco": ENG.tco_js(), "annualKmMid": ENG.ANNUAL_KM_MID,
         "tcoBasis": "8年持有",
     }
@@ -115,7 +115,7 @@ for(const [pname,cond] of profiles){
       hard:a.hard.map(h=>[h.label,h.pt,!!h.downgrade]),
       range:rc?rc.range:null,
       tco8y:tc.tco8y, unit:tc.unitEnergy,
-      verdicts:Object.entries(a.verdicts||{}).map(([k,v])=>[k,v[0]])
+      verdicts:Object.entries(a.verdicts||{}).map(([k,v])=>[k,v[0],v[1]])
     });
   }
   const rows=fixtures.map(c=>{const a=E.adjust(c,cond);return {model:c.model,power:c.power,
@@ -164,7 +164,7 @@ def py_side():
                 "hard": [[h["label"], h["pt"], bool(h["downgrade"])] for h in a["hard"]],
                 "range": (rc or {}).get("range"),
                 "tco8y": tc["tco_8y"], "unit": tc["unit_energy"],
-                "verdicts": [[k, v[0]] for k, v in a["verdicts"].items()],
+                "verdicts": [[k, v[0], v[1]] for k, v in a["verdicts"].items()],
             })
         rows = []
         for car in FIXTURES:
@@ -232,18 +232,18 @@ def main():
         qi = sorted((i[0], float(i[1])) for i in q["items"])
         if ji != qi:
             diffs.append(f"{tag} items js={ji} py={qi}")
-        jv = sorted((v[0], v[1]) for v in j["verdicts"])
-        qv = sorted((v[0], v[1]) for v in q["verdicts"])
+        # v10.80.4：不只比等级，完整比理由文本（防「等级相同但分值与理由各说各话」）
+        jv = sorted((v[0], v[1], v[2]) for v in j["verdicts"])
+        qv = sorted((v[0], v[1], v[2]) for v in q["verdicts"])
         if jv != qv:
             diffs.append(f"{tag} verdicts js={jv} py={qv}")
     if diffs:
         raise AssertionError("JS/Python 引擎不等价（漂移！）：\n" + "\n".join(diffs[:20]))
     n_cases = sum(1 for j in js if j["m"] != "__FORM__")
     print(f"[env_equivalence] PASS · {n_cases} 组（{len(FIXTURES)}车×{len(PROFILES)}画像）"
-          f" adjust/续航/TCO/判定 + 形式结论/画像自检 全一致 · 硬条件H1-H7/纯电优先/11因素")
+          f" adjust/续航/TCO/判定(等级+理由全文) + 形式结论/画像自检 全一致 · 硬条件H1-H7/纯电优先/11因素")
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
-

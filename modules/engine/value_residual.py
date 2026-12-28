@@ -261,6 +261,7 @@ def apply(cands: list[dict], weights: dict | None = None,
                         "after": final, "delta": round(delta, 3)})
     return {"status": "applied" if applied else "skipped", "n": len(cands),
             "covered": len(applied), "bins": bins, "pool_mean": pool_mean,
+            "fit": fit,
             "source": "fixed_anchor" if fixed_bins else "pool_fit",
             "method": (f"同价位段残差：每万元产品力（分母=评分配置价）相对『本价位档中位』的距离"
                        f"（gain={GAIN:g}, cap=±{CAP:g}, 中性={NEUTRAL:g}；档界 ≤15/15-20/20-25/>25 万，"
@@ -291,8 +292,13 @@ def value_for(ppw: float | None, bin_mean: float | None,
 
 
 def summarize(report: dict) -> dict:
+    # v10.81.1：ppw 明细与各档样本数落盘 summary.json——此前只留 bins 中位与
+    # applied(after/delta)，读者看不到「低价档每万元产品力更高」这一客观梯度
+    # （实测 ≤15万 0.710 vs >25万 0.277，2.57 倍），易把 value 误读成跨档可比。
+    fit = report.get("fit") or {}
     return {"status": report.get("status"), "covered": report.get("covered"),
             "n": report.get("n"), "bins": report.get("bins"),
+            "bins_n": fit.get("bins_n"), "detail": fit.get("detail") or [],
             "pool_mean": report.get("pool_mean"), "method": report.get("method"),
             "source": report.get("source"), "applied": report.get("applied") or []}
 

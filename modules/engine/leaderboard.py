@@ -330,6 +330,9 @@ def score_rows(cands: list[dict], cfg: dict, weights: list[float] | None = None)
             "score_cap_reasons": c.get("score_cap_reasons") or [],
             "lifecycle_status": (c.get("lifecycle") or {}).get("status")
                                 if isinstance(c.get("lifecycle"), dict) else None,
+            # v10.81.1：每万元产品力(ppw)与价位档审计透传给页面主榜——
+            # 与报告 top_table 同源，读者才能看见「低价档账面效率更高、但 value 是档内相对分」。
+            "value_residual": c.get("value_residual") or {},
         })
     rows.sort(key=lambda r: -r["total"])
     return rows
@@ -1652,8 +1655,11 @@ def top_table(cands: list[dict], cfg: dict, weights: list[float] | None = None,
         from modules.engine import crash_systems as _CS
         return _CS.display_short(c.get("crash"))
 
-    L.append("| 名次 | 车型 | 评分配置 | 指导价 | 趋势月销 | 加权分 | 名次区间(95%) | 同档组 | 碰撞成绩 | 气囊 侧/帘/中 | 证据 | 生命周期状态 |")
-    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    # v10.81.1：主榜并列「每万元产品力(ppw)」事实参考列（不计分、不改排名）——
+    # 低价档 ppw 天然更高是客观梯度（本池 ≤15万 0.710 vs >25万 0.277，2.57 倍），
+    # 但 value 是同价位档内相对分、跨档不可比；只给 value 会让读者误以为各档性价比等值。
+    L.append("| 名次 | 车型 | 评分配置 | 指导价 | 每万元产品力 | 趋势月销 | 加权分 | 名次区间(95%) | 同档组 | 碰撞成绩 | 气囊 侧/帘/中 | 证据 | 生命周期状态 |")
+    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for i, r in enumerate(ranked):
         c = by.get(r["model"], {})
         trim = c.get("trim") or {}
@@ -1683,7 +1689,10 @@ def top_table(cands: list[dict], cfg: dict, weights: list[float] | None = None,
         # v6.0：有逐配置阶梯的车打「配」角标，只作导购提示，不影响名次
         lad = c.get("trim_ladder") or {}
         ladder_mark = " <sup>配</sup>" if lad.get("status") == "verified" else ""
-        L.append(f"| {i+1} | **{r['model']}** | {tname or '—'}{ladder_mark} | {price} | {stxt} | "
+        _vr = c.get("value_residual") or {}
+        _ppw = _vr.get("ppw")
+        _ppw_txt = f"{_ppw:.3f}" if isinstance(_ppw, (int, float)) else "—"
+        L.append(f"| {i+1} | **{r['model']}** | {tname or '—'}{ladder_mark} | {price} | {_ppw_txt} | {stxt} | "
                  f"{r['total']:.1f} | {civ or '—'} | {gid[i]} | "
                  f"{_crash_short(c)} | {airbag_tags(c)} | {r['evidence']} | {lcs or '在售'} |")
     L.append("")
@@ -1693,6 +1702,31 @@ def top_table(cands: list[dict], cfg: dict, weights: list[float] | None = None,
         L.append(f"- 全部 {len(ranked)} 款分差均 ≥{gap:g} 分，名次可用。")
     else:
         L.append(f"- 同档组：**{'；'.join(spans)}**。同组内换权重就会换位，不要按名次选车。")
+    # 档中位必须与 value 实际使用的锚同源：优先读每车 value_residual.bin_mean_ppw
+    # （子榜读全榜快照锚、本榜读本池拟合锚），不能另从本池现算 ppw 重拟合一个中位，
+    # 否则报告档中位与 value 分/HTML 参考线三处打架。
+    _vr_by_bin: dict[str, list[float]] = {}
+    for _c in cands:
+        _v = _c.get("value_residual") or {}
+        if isinstance(_v.get("bin_mean_ppw"), (int, float)) and _v.get("bin"):
+            _vr_by_bin.setdefault(_v["bin"], []).append(float(_v["bin_mean_ppw"]))
+    if _vr_by_bin:
+        from modules.engine import value_residual as _VR
+        L.append("")
+        L.append("### 各价位档每万元产品力（账面效率参考，不计分）")
+        L.append("")
+        L.append("| 价位档 | 款数 | 每万元产品力中位（value 实际档锚，分/万） |")
+        L.append("|---|---:|---:|")
+        for _lb in _VR.BIN_LABELS:
+            _xs = _vr_by_bin.get(_lb) or []
+            if _xs:
+                L.append(f"| {_lb} | {len(_xs)} | {statistics.median(_xs):.3f} |")
+        L.append("")
+        L.append("> **跨价位怎么读**：上表是「每万块钱买到多少产品力」，低价档天然更高"
+                 "（边际收益递减＋规模经济）；而「性价比」列（value）是**同价位档内相对分**，"
+                 "各档以本档中位为 8.0 中性、**跨档不可直比**（同档更便宜且产品力不减才加分，"
+                 "避免「便宜即优点」让清库车霸榜）。两个问题分开看：账面效率看本表、"
+                 "预算内谁最值看同档 value、不看价格比硬件看纯产品力总榜。")
     L.append("")
     L.append("")
     # v10.74.6：十维分明细（与页面「总分构成」同一把尺：≈=插补）。
