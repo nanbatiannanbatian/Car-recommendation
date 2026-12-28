@@ -199,6 +199,7 @@ CASES = [
     ("BUG-176", "sales_index无级别维度:「20万级纯电轿车」把SUV混进答案(DCD接口无级别字段,series_type参数实测无效)→join levels.json人工库(canon后缀兑底)+body_of_level派生轿车/SUV/MPV+未覆盖计数披露,未核验车不硬归任何车身", "v10.80.0"),
     ("BUG-177", "sales_index级别库读取路径漂移:levels.json是ROOT_JSON(level_gate读/auto_levels写/runtime_data骨架全在项目根),_level_map误用paths.cat→解析到categories/该库永不在此,join永远落空,有级别库也读不到,级别/车身维度形同虚设→改读paths.ROOT/levels.json与单一真相源同源+三锚点回归锁死", "v10.80.1"),
     ("BUG-178", "bootstrap重建执行命令注入面(上架审计驳回):subprocess.run(cmd,shell=True)执行paths.spec()命令串,命令构造权交外部规格表→规格表改结构化script/args(无可执行命令串),执行器固定sys.executable+包根内.py校验+参数列表直传shell=False,篡改样本(路径穿越/注入字符/不存在)全拒", "v10.80.2"),
+    ("BUG-179", "性价比分母错配主榜评分配置:取trim_annotate.best_trim(逐配置最高分高配)当ppw分母,与产品力/主榜指导价非同一配置(MG07 12.69→14.99、奥迪E5 23.59→26.99错进>25万档、Model3 23.55→25.95错进>25万档)→scoring_price优先候选池trim.price,仅缺失/非数值回退best_trim→price_guide[0],三车性价比倒挂消失", "v10.81.0"),
 ]
 
 
@@ -6218,6 +6219,76 @@ def t178():
     return "shell=True 绝迹/规格表结构化无命令串/argv 三重校验/篡改样本全部拒绝"
 
 
+def t179():
+    """BUG-179：性价比价格分母与主榜评分配置错配（v10.81.0）。
+
+    事故（用户质疑「MG07 性价比比不上奥迪E5 和 Model 3」）：
+      pipeline 用 trim_annotate.best_trim（逐配置总分最高的高配）作 ppw 分母，
+      而产品力分与主榜「指导价」列取候选池评分配置 trim.price，分子分母非同一配置；
+      两款 23.5 万车还因高配价被错分进 >25 万档吃到档位红利。
+    根治：value_residual.scoring_price[map] 优先候选池 trim.price（数值），
+      仅缺失/非数值时回退 best_trim → price_guide[0]。
+    """
+    from modules.engine import value_residual as VR
+
+    # ① 真实事故数值复现：评分配置价 ≠ best_trim 高配价
+    cands = [
+        {"model": "MG 07 纯电", "trim": {"name": "610 激光雷达版", "price": 12.69},
+         "price_guide": [10.89, 15.99]},
+        {"model": "奥迪E5 Sportback", "trim": {"name": "先锋型", "price": 23.59},
+         "price_guide": [23.59, 31.99]},
+        {"model": "特斯拉Model 3", "trim": {"name": "后轮驱动版", "price": 23.55},
+         "price_guide": [23.55, 33.95]},
+    ]
+    # 逐配置表里总分最高的高配（旧版 best_trim 取值）
+    ann = {
+        "MG 07 纯电": {"best_trim": "纯电 845 激光雷达版",
+                    "trims": [{"name": "纯电 845 激光雷达版", "price": 14.99}]},
+        "奥迪E5 Sportback": {"best_trim": "先锋Plus型 后驱",
+                         "trims": [{"name": "先锋Plus型 后驱", "price": 26.99}]},
+        "特斯拉Model 3": {"best_trim": "长续航后轮驱动版",
+                       "trims": [{"name": "长续航后轮驱动版", "price": 25.95}]},
+    }
+    pm = VR.scoring_price_map(cands, ann)
+    assert pm == {"MG 07 纯电": 12.69, "奥迪E5 Sportback": 23.59, "特斯拉Model 3": 23.55}, \
+        f"评分配置价未命中主榜口径: {pm}"
+    assert VR.price_bin(pm["奥迪E5 Sportback"]) == "20-25万", "23.59万被错分出20-25万档"
+    assert VR.price_bin(pm["特斯拉Model 3"]) == "20-25万", "23.55万被错分出20-25万档"
+
+    # ② 行为级：同产品力/同锚点，错口径造成 MG07 性价比倒挂，正确口径消除倒挂
+    w = {k: 1.0 for k in VR.PROD_DIMS}
+    fixed = {"bins": {"≤15万": 0.710492, "20-25万": 0.395683, ">25万": 0.276598},
+             "pool_mean": 0.600295}
+    bad_map = {m: ann[m]["trims"][0]["price"] for m in pm}
+    bad = json.loads(json.dumps(cands))
+    for c in bad:
+        c["scores"] = {k: 8.5 for k in w}
+    VR.apply(bad, weights=w, fixed_bins=fixed, price_map=bad_map)
+    bad_v = {c["model"]: c["scores"]["value"] for c in bad}
+    good = json.loads(json.dumps(cands))
+    for c in good:
+        c["scores"] = {k: 8.5 for k in w}
+    VR.apply(good, weights=w, fixed_bins=fixed, price_map=pm)
+    good_v = {c["model"]: c["scores"]["value"] for c in good}
+    assert bad_v["MG 07 纯电"] < bad_v["奥迪E5 Sportback"], "错口径未复现倒挂（用例失真）"
+    assert good_v["MG 07 纯电"] > good_v["奥迪E5 Sportback"], "正确口径下MG07性价比应高于奥迪E5"
+    assert good_v["MG 07 纯电"] > good_v["特斯拉Model 3"], "正确口径下MG07性价比应高于Model 3"
+
+    # ③ 反向注入：trim.price 非数值时必须回退 best_trim，而非崩溃或取区间最低价
+    c = {"model": "回退车", "trim": {"name": "待核", "price": "10.89–15.99"},
+         "price_guide": [10.89, 15.99]}
+    assert VR.scoring_price(c, {"回退车": {"best_trim": "高配",
+                                         "trims": [{"name": "高配", "price": 18.8}]}}) == 18.8, \
+        "trim.price 非数值时未回退 best_trim"
+    assert VR.scoring_price(c) == 10.89, "无可回退配置价时未回退区间最低价"
+
+    # ④ 源码级：pipeline 不再从 best_trim 取 _price_map
+    pl = _read("board/pipeline.py")
+    assert "_VR.scoring_price_map(cands, _annotated)" in pl, "pipeline 未接评分配置价函数"
+    assert '_tdm.get("best_trim")' not in pl, "pipeline 仍残留 best_trim 取价"
+    return "评分配置价命中主榜口径/档位正确/性价比倒挂消除/回退链与源码双锁"
+
+
 def t167():
     """BUG-167：插补标记只做了主榜总分构成（v10.74.6）。
 
@@ -6861,7 +6932,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179]
 
 
 def run():

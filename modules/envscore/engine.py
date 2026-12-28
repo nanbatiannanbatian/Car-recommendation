@@ -250,6 +250,13 @@ SWAP_ADVANTAGE = {
     "cold": {"gain": 1.5, "reason": "换电站电池恒温15-30℃，冬季补能不挨冻、不受低温影响"},
     "longtrip": {"gain": 1.0, "reason": "高速换电站补能快（依赖站点覆盖）"},
 }
+# 换电缓解条目的标签（adjust 与 verdicts 回退共用，避免同一事实两套字样）
+SWAP_LABELS = {
+    "no_charger": "无家充·换电缓解",
+    "cold": "极寒·换电缓解",
+    "short_hold": "短持有·换电合适",
+    "longtrip": "长途+换电缓解",
+}
 
 # ============ 3. 持有成本测算（TCO）常量——仅披露不入分 ============
 # v10.60.0 起，成本参数的**唯一事实源**是 cost_params.py（开发期由 price_model.py 查资料后
@@ -367,7 +374,7 @@ def adjust(car, cond):
     # H1 无固定充电 + 纯电（非换电）
     if cond["home_charger"] == "none" and P == "BEV":
         if is_swap:
-            add_hard("无家充·换电缓解", SWAP_ADVANTAGE["no_charger"]["gain"],
+            add_hard(SWAP_LABELS["no_charger"], SWAP_ADVANTAGE["no_charger"]["gain"],
                      SWAP_ADVANTAGE["no_charger"]["reason"])
         else:
             add_hard("无充电桩·纯电不推荐", -15,
@@ -375,7 +382,7 @@ def adjust(car, cond):
     # H2 极寒 + 低价纯电（≤15万）
     if cond["winter_temp"] == "underm20" and P == "BEV":
         if is_swap:
-            add_hard("极寒·换电缓解", SWAP_ADVANTAGE["cold"]["gain"],
+            add_hard(SWAP_LABELS["cold"], SWAP_ADVANTAGE["cold"]["gain"],
                      SWAP_ADVANTAGE["cold"]["reason"])
         elif price is not None and price <= 15:
             add_hard("极寒+低价纯电·谨慎", -12,
@@ -390,7 +397,7 @@ def adjust(car, cond):
     # H3 短持有(2-3年) + 纯电
     if cond["hold_years"] == "under3" and P == "BEV":
         if is_swap:
-            add_hard("短持有·换电合适", SWAP_ADVANTAGE["short_hold"]["gain"],
+            add_hard(SWAP_LABELS["short_hold"], SWAP_ADVANTAGE["short_hold"]["gain"],
                      SWAP_ADVANTAGE["short_hold"]["reason"])
         else:
             # v10.79.0（审计 P2 复核）：−8 沿用 2023 年前「油电保值率差 15~20pp」旧口径；
@@ -405,7 +412,7 @@ def adjust(car, cond):
         d = DEMAND[cond["single_trip"]]
         if eff is not None and eff < d * 0.75:
             if is_swap:
-                add_hard("长途+换电缓解", SWAP_ADVANTAGE["longtrip"]["gain"],
+                add_hard(SWAP_LABELS["longtrip"], SWAP_ADVANTAGE["longtrip"]["gain"],
                          SWAP_ADVANTAGE["longtrip"]["reason"])
             else:
                 add_hard("长途续航不足·不推荐", -10,
@@ -493,27 +500,61 @@ def adjust(car, cond):
             2.0 if P == "BEV" else (0.6 if P == "PHEV" else (0.4 if P == "EREV" else (-1.0 if P == "ICE" else 0))))
 
     return {"items": items, "total": round(total, 2), "hard": hard,
-            "verdicts": verdicts(car, cond, eff, d)}
+            "verdicts": verdicts(car, cond, eff, d, hard)}
 
 
 # ============ 6. 逐条件适配判定（适配/谨慎/不建议 + 理由）============
-def verdicts(car, cond, eff=None, d=None):
-    """逐条件判定。eff/d 由调用方传入（避免重复算续航）。"""
+def is_penalty_hard(h):
+    """正向换电缓解不算惩罚：仅 downgrade 或 pt<0 才是真正硬条件惩罚。"""
+    return bool((h or {}).get("downgrade") or ((h or {}).get("pt") or 0) < 0)
+
+
+def fmt_pt(pt, digits=0):
+    """分值展示的统一符号：正数带 +，负数用 U+2212 减号（与文档/页面一致）。"""
+    return ("+" if pt > 0 else "−" if pt < 0 else "") + f"{abs(pt):.{digits}f}"
+
+
+def _find_hard(hard, keyword):
+    """按标签关键字取当前画像下实际触发的硬条件（无则 None）。"""
+    for h in (hard or []):
+        if keyword in str(h.get("label") or ""):
+            return h
+    return None
+
+
+def verdicts(car, cond, eff=None, d=None, hard=None):
+    """逐条件判定。eff/d 由调用方传入（避免重复算续航）；hard 为 adjust() 的实际硬条件结果，
+    为 None 时按 car/cond 推导（兼容直接调用）。判定必须与实际 hard 一致，不再写死旧分值。"""
     P = car.get("power")
     price = car.get("price")
+    is_swap = car.get("swap") is True
     v = {}
+
+    def relief(scene):
+        """hard 未传入（旧调用）时的换电正向缓解：仍取同一 SWAP_ADVANTAGE 常量。"""
+        a = SWAP_ADVANTAGE[scene]
+        return {"label": SWAP_LABELS[scene], "pt": a["gain"], "reason": a["reason"], "downgrade": False}
 
     # 营运
     if cond["operation"] == "yes":
         if P in ("BEV", "PHEV", "EREV"):
             v["operation"] = ("适配", "营运高频：纯电/插混/增程能耗成本碾压燃油（网约车新能源渗透率76%）")
         else:
-            v["operation"] = ("不建议", "营运高频：燃油/油混能耗成本远高于纯电（硬条件H6 −10）")
+            h = _find_hard(hard, "营运")
+            pt = h["pt"] if h else -10
+            v["operation"] = ("不建议", f"营运高频：燃油/油混能耗成本远高于纯电（硬条件H6 {fmt_pt(pt)}）")
     # 冬季气温
     wt = cond["winter_temp"]
     if wt == "underm20":
         if P == "BEV":
-            if price is not None and price <= 15:
+            h = _find_hard(hard, "极寒")
+            if h is None and hard is None and is_swap:
+                h = relief("cold")
+            if h is not None and is_penalty_hard(h):
+                v["winter_temp"] = ("不建议", f"极寒+低价纯电：续航常腰斩、充电慢（硬条件H2 {fmt_pt(h['pt'])}）")
+            elif h is not None:
+                v["winter_temp"] = ("适配", f"{h['label']}（{fmt_pt(h['pt'], 1)}）：{h['reason']}")
+            elif price is not None and price <= 15:
                 v["winter_temp"] = ("不建议", "极寒+低价纯电：续航常腰斩、充电慢（硬条件H2 −12）")
             else:
                 v["winter_temp"] = ("谨慎", "极寒纯电续航大幅打折，优先换电/大电池/热泵车型")
@@ -543,8 +584,16 @@ def verdicts(car, cond, eff=None, d=None):
                           "高里程：纯电/混动能源成本优势累积" if P != "ICE" else "高里程油费占比高，慎选纯燃油")
     # 单次里程 × 长途频率
     if eff is not None and P == "BEV":
+        h = _find_hard(hard, "长途")
         if cond["long_trip_freq"] in ("monthly", "weekly") and eff < d * 0.75:
-            v["single_trip"] = ("不建议", f"长途高频且有效续航{eff}km < 需求{d}km×0.75（硬条件H4 −10）")
+            if h is None and hard is None and is_swap:
+                h = relief("longtrip")
+            if h is not None and is_penalty_hard(h):
+                v["single_trip"] = ("不建议", f"长途高频且有效续航{eff}km < 需求{d}km×0.75（硬条件H4 {fmt_pt(h['pt'])}）")
+            elif h is not None:
+                v["single_trip"] = ("谨慎", f"{h['label']}（{fmt_pt(h['pt'], 1)}）：{h['reason']}")
+            else:
+                v["single_trip"] = ("不建议", f"长途高频且有效续航{eff}km < 需求{d}km×0.75（硬条件H4 −10）")
         elif eff < d:
             v["single_trip"] = ("谨慎", f"有效续航{eff}km 低于单次需求{d}km，需途中补能")
         else:
@@ -558,7 +607,15 @@ def verdicts(car, cond, eff=None, d=None):
     hc = cond["home_charger"]
     if hc == "none":
         if P == "BEV":
-            v["home_charger"] = ("不建议", "无固定充电，纯电日常补能困难（硬条件H1 −15）")
+            h = _find_hard(hard, "充")
+            if h is None and hard is None and is_swap:
+                h = relief("no_charger")
+            if h is not None and is_penalty_hard(h):
+                v["home_charger"] = ("不建议", f"无固定充电，纯电日常补能困难（硬条件H1 {fmt_pt(h['pt'])}）")
+            elif h is not None:
+                v["home_charger"] = ("适配", f"{h['label']}（{fmt_pt(h['pt'], 1)}）：{h['reason']}")
+            else:
+                v["home_charger"] = ("不建议", "无固定充电，纯电日常补能困难（硬条件H1 −15）")
         elif P in ("PHEV", "EREV"):
             v["home_charger"] = ("谨慎", "无家充插混/增程长期亏电运行，油耗经济性恶化")
         else:
@@ -578,19 +635,33 @@ def verdicts(car, cond, eff=None, d=None):
         if P == "BEV":
             v["plate_limit"] = ("适配", f"{city}纯电享免费绿牌")
         elif P in ("PHEV", "EREV"):
-            v["plate_limit"] = ("不建议", f"{city}插混/增程不享绿牌（北京按油车管理/上海无免费绿牌）（硬条件H7 −8）")
+            h = _find_hard(hard, "插混增程")
+            pt = h["pt"] if h else -8
+            v["plate_limit"] = ("不建议", f"{city}插混/增程不享绿牌（北京按油车管理/上海无免费绿牌）（硬条件H7 {fmt_pt(pt)}）")
         else:
-            v["plate_limit"] = ("不建议", f"{city}燃油/油混需摇号或拍牌（硬条件H5 −8）")
+            h = _find_hard(hard, "上牌")
+            pt = h["pt"] if h else -8
+            v["plate_limit"] = ("不建议", f"{city}燃油/油混需摇号或拍牌（硬条件H5 {fmt_pt(pt)}）")
     elif pl == "yes":
         if P in ("ICE", "HEV"):
-            v["plate_limit"] = ("不建议", "限牌城市燃油/油混需摇号拍牌（硬条件H5 −8）")
+            h = _find_hard(hard, "上牌")
+            pt = h["pt"] if h else -8
+            v["plate_limit"] = ("不建议", f"限牌城市燃油/油混需摇号拍牌（硬条件H5 {fmt_pt(pt)}）")
         else:
             v["plate_limit"] = ("适配", "新能源直接上牌")
     # 持有年限
     hy = cond["hold_years"]
     if hy == "under3":
         if P == "BEV":
-            v["hold_years"] = ("不建议", "短持有纯电折旧快（硬条件H3 −8）；换电车型车电分离除外")
+            h = _find_hard(hard, "持有")
+            if h is None and hard is None and is_swap:
+                h = relief("short_hold")
+            if h is not None and is_penalty_hard(h):
+                v["hold_years"] = ("不建议", f"短持有纯电折旧快（硬条件H3 {fmt_pt(h['pt'])}）；换电车型车电分离除外")
+            elif h is not None:
+                v["hold_years"] = ("适配", f"{h['label']}（{fmt_pt(h['pt'], 1)}）：{h['reason']}")
+            else:
+                v["hold_years"] = ("不建议", "短持有纯电折旧快（硬条件H3 −4）；换电车型车电分离除外")
         elif P in ("PHEV", "EREV"):
             v["hold_years"] = ("谨慎", "短持有插混/增程残值中等受压")
         else:
@@ -985,7 +1056,8 @@ def recommend_form(rows, cond):
         a["n"] += 1
         a["sum"] += r.get("composite") or 0
         a["adj_sum"] += r.get("adj") or 0
-        a["hard"] += 1 if r.get("hard") else 0
+        # 硬条件车数只计真正扣分的硬条件；换电正向缓解（pt>0/downgrade=False）不算「硬条件车」
+        a["hard"] += 1 if any(is_penalty_hard(h) for h in (r.get("hard") or [])) else 0
         for v in (r.get("verdicts") or {}).values():
             if v and v[0] == "不建议":
                 a["bad"] += 1
@@ -1157,7 +1229,8 @@ def analyze(cars, cond):
     for i, r in enumerate(rows):
         r["rank"] = i + 1
         r["tier"] = composite_tier(r["composite"])
-        if r["hard"]:
+        # 只有真正的硬条件惩罚才降档；换电正向缓解不降档（与页面 render 同谓词）
+        if any(is_penalty_hard(h) for h in r["hard"]):
             r["tier"] = {"T1": "T2", "T2": "T3"}.get(r["tier"], "T3")
     return rows
 
@@ -1281,5 +1354,3 @@ def selftest():
 
 if __name__ == "__main__":
     selftest()
-
-

@@ -371,7 +371,29 @@ def strip_changelog(text: str, arc: str) -> str:
     README.md 仍含逐版演进史（源码树保留审计），打包时剥离该段留指针。
     """
     if arc == "SKILL.md":
-        return text
+        # v10.81.0：正文随版本增长到 514 行（打包回归要求 <500）。按「源码树完整、
+        # 包内无损精简」同一设计哲学，只删除**非结构性空行**（标题/代码块围栏/表格
+        # 前后各保留一个空行），Markdown 语义与全部活铁律、@references 引用零损失。
+        lines = text.splitlines()
+        kept: list[str] = []
+        for i, l in enumerate(lines):
+            if not l.strip():
+                prev = lines[i - 1] if i > 0 else ""
+                nxt = lines[i + 1] if i + 1 < len(lines) else ""
+                structural = (prev.startswith("#") or nxt.startswith("#")
+                              or prev.strip() == "```" or nxt.strip() == "```"
+                              or prev.startswith("|") or nxt.startswith("|"))
+                if structural:
+                    kept.append(l)
+            else:
+                kept.append(l)
+        out = "\n".join(kept).rstrip() + "\n"
+        assert len(out.splitlines()) < 500, f"SKILL 打包精简后仍超 500 行({len(out.splitlines())})"
+        for rule in ("trims[]", "候选池收全", "联网优先", "证据 C 不一律判三档",
+                     "指纹门禁", "bug 代码化"):
+            assert rule in out, f"SKILL 打包精简丢失活铁律: {rule}"
+        assert "@references/" in out, "SKILL 打包精简丢失 @references 引用"
+        return out
     marker = "\n## v9.0.0"
     idx = text.find(marker)
     if idx < 0:
@@ -417,33 +439,39 @@ def trim_evolution(text: str) -> str:
         "- v9.x / v10.x 逐版要点，按版本号倒序排列；完整验收明细在源码仓库。",
         "",
     ]
-    kept: list[str] = []
-    cur_title: str | None = None
+    # v10.81.0 二次收紧：143 段「标题+首句+标识符行」仍达 59KB，包体距 3MB 只剩
+    # ~175KB（打包回归要求留 ≥200KB）。改为「全部版本标题（段数不丢）+ 最近 30 段
+    # 首句结论 + 活跃标识符索引（每标识符一条短句）」，源码树完整版不动。
+    titles: list[str] = []
+    firsts: dict[int, str] = {}
+    id_by_key: dict[str, str] = {}
+    cur_idx = -1
     body_first = False
-    seen_id_lines: set[str] = set()
-
-    def flush() -> None:
-        if cur_title is not None:
-            kept.append(cur_title)
-            if _first_line:
-                kept.append(_first_line)
-            kept.extend(_id_lines)
-
     for l in lines[v_idx:]:
         if l.startswith("## v"):
-            flush()
-            cur_title, _first_line, body_first = l.strip(), "", False
-            _id_lines = []
+            titles.append(l.strip())
+            cur_idx = len(titles) - 1
+            body_first = False
             continue
-        if cur_title is None:
+        if cur_idx < 0:
             continue
         if not body_first and l.strip() and not l.startswith(("#", "---", ">")):
-            # 跳过子标题/分隔线/引言块，取真正的第一句正文作为版本结论
-            _first_line, body_first = l.strip(), True
-        if any(k in l for k in _LIVE_IDS) and l.strip() not in seen_id_lines:
-            seen_id_lines.add(l.strip())
-            _id_lines.append(l.rstrip())
-    flush()
+            firsts[cur_idx] = l.strip()
+            body_first = True
+        for k in _LIVE_IDS:
+            if k in l and k not in id_by_key:
+                id_by_key[k] = l.strip()[:120]
+    kept: list[str] = []
+    recent = set(range(max(0, len(titles) - 30), len(titles)))
+    for idx, title in enumerate(titles):
+        kept.append(title)
+        if idx in recent and idx in firsts:
+            kept.append(firsts[idx])
+    kept.append("")
+    kept.append("## 活跃标识符索引（完整说明见源码仓库同文件）")
+    for k in _LIVE_IDS:
+        if k in id_by_key:
+            kept.append(f"- `{k}`：{id_by_key[k]}")
     out = "\n".join(head + kept).rstrip() + "\n"
     if len(out.encode("utf-8")) >= len(text.encode("utf-8")) * 0.5:
         fail(f"evolution 精简未生效（{len(out)} vs {len(text)} 字符），检查段落结构")

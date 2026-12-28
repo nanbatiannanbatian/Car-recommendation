@@ -32,7 +32,7 @@ sys.path.insert(0, HERE)
 from modules.physics import ev_range_model as ERM
 # v10.52.0：用车条件因素表/分组/默认画像/硬条件+TCO 常量统一从 engine.py import
 # （规则单一事实源；engine.js 是浏览器交互镜像，由等价回归守护）
-from modules.envscore.engine import (FACTORS, FACTOR_GROUPS, DEFAULT_COND, TCO,                                     CORE_FACTORS, ANNUAL_KM_MID, tco_js,                                     breakeven_km_range, breakeven_sensitivity)
+from modules.envscore.engine import (FACTORS, FACTOR_GROUPS, DEFAULT_COND, TCO,                                     CORE_FACTORS, ANNUAL_KM_MID, tco_js,                                     breakeven_km_range, breakeven_sensitivity,                                     SWAP_ADVANTAGE)
 from modules.envscore.cost_params import BASIS as COST_BASIS
 MP = str(paths.cat("master_pool.json"))
 TR = str(paths.cat("trims.json"))
@@ -88,13 +88,8 @@ PHYS_MODEL = {
     "tire": ERM.TIRE_PRESSURE_MULT, "tireType": ERM.TIRE_TYPE_MULT, "load": ERM.LOAD_MULT,
 }
 
-# 换电场景优势（据网搜共识）：无家充/北方极寒/短持有/长途
-SWAP_ADVANTAGE = {
-    "no_charger": {"gain": 2.5, "reason": "换电3分钟补能、接近加油，无家充痛点大幅缓解"},
-    "short_hold": {"gain": 1.5, "reason": "车电分离、无电池衰减与残值焦虑，二手更保值"},
-    "cold": {"gain": 1.5, "reason": "换电站电池恒温15-30℃，冬季补能不挨冻、不受低温影响"},
-    "longtrip": {"gain": 1.0, "reason": "高速换电网络补能快（依赖站点覆盖）"},
-}
+# 换电场景优势：单一事实源在 engine.py 的 SWAP_ADVANTAGE（v10.80.4 起不再本地复制，
+# 否则页面注入文案与 Python 判定各说各话）。此名保留为注入用的别名。
 
 # 统一的 8 维产品力框架（能源中性）：powertrain 由"三电"改为"动力总成"
 # 每维对不同能源形式评价不同内容，但共用同一套 0-10 分刻度 × 权重 ×10 = 百分制
@@ -906,5 +901,4 @@ __EXTRA_TAIL__
 
 if __name__ == "__main__":
     build()
-
 

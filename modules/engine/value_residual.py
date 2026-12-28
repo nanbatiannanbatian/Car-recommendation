@@ -138,6 +138,47 @@ def _ppw(cand: dict, weights: dict | None = None,
     return price_bin(price), pf, round(pf / price, 6)
 
 
+def scoring_price(cand: dict, annotated: dict | None = None) -> float | None:
+    """主榜评分配置价（v10.81.0 根因修复）——ppw 分母必须与产品力/主榜显示同配置。
+
+    事故（2026-12-28，用户质疑「MG07 性价比比不上奥迪E5 和 Model 3」）：
+      pipeline 旧版把 trim_annotate.best_trim（逐配置总分最高的**高配**）当分母：
+        MG 07 评分配置 610 激光雷达版 12.69 万 → 误用 845 版 14.99 万；
+        奥迪E5 先锋型 23.59 万 → 误用先锋Plus型 26.99 万（错进 >25万档）；
+        Model 3 后轮驱动版 23.55 万 → 误用长续航后驱版 25.95 万（错进 >25万档）。
+      分子（产品力）来自评分配置、分母来自另一款更贵的配置，且档位中位跟着错，
+      直接把两款 23.5 万车的 value 抬高 ~0.8 分、MG07 压低 ~0.7 分。
+    修复优先级：候选池 trim.price（主榜「指导价」列同一字段，数值）
+      → annotated[model].best_trim 价（仅在 trim.price 缺失/非数值时）
+      → price_guide[0]（区间最低价，最后兜底）。
+    """
+    t = cand.get("trim")
+    p = t.get("price") if isinstance(t, dict) else None
+    if isinstance(p, (int, float)) and not isinstance(p, bool) and p > 0:
+        return float(p)
+    m = cand.get("model")
+    td = (annotated or {}).get(m) if m else None
+    if isinstance(td, dict):
+        bt = next((x for x in (td.get("trims") or [])
+                   if x.get("name") == td.get("best_trim")), None)
+        p = bt.get("price") if isinstance(bt, dict) else None
+        if isinstance(p, (int, float)) and not isinstance(p, bool) and p > 0:
+            return float(p)
+    pg = cand.get("price_guide")
+    p = (pg[0] if isinstance(pg, (list, tuple)) and pg else pg)
+    return float(p) if isinstance(p, (int, float)) and not isinstance(p, bool) and p > 0 else None
+
+
+def scoring_price_map(cands: list[dict], annotated: dict | None = None) -> dict[str, float]:
+    """全池评分配置价映射，供 pipeline 传给 apply(price_map=...) 与锚点快照。"""
+    out: dict[str, float] = {}
+    for c in cands:
+        m, p = c.get("model"), scoring_price(c, annotated)
+        if m and p:
+            out[m] = p
+    return out
+
+
 def fit_bins(cands: list[dict], weights: dict | None = None,
              price_map: dict | None = None) -> dict:
     """从本池拟合各价格档的 ppw 中位（v10.73 起锚点=档中位，不再用均值）。

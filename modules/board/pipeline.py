@@ -777,21 +777,21 @@ def main():
     _wv = {x["key"]: x["weight"] for x in cfg.get("dimensions", [])}
     # v10.45 根因修复：ppw 分母必须用主榜评分配置价（与产品力同配置），
     # 不能再用 price_guide[0] 区间最低价（Model Y 26.35后驱价配28.85长续航产品力 →
-    # value 虚高 9.54，而 note 写"性价比三车最低"）。评分配置价由 trim_annotate
-    # 本地确定性算出（读 trims.json，无网络）；无配置数据的车回退 range_min。
+    # value 虚高 9.54，而 note 写"性价比三车最低"）。
+    # v10.81.0 二次根因修复：旧版改取 trim_annotate.best_trim（逐配置总分最高的高配），
+    # 仍与主榜评分配置错配（MG07 12.69→14.99、奥迪E5 23.59→26.99 错进>25万档、
+    # Model 3 23.55→25.95 错进>25万档）。现优先取候选池 trim.price（就是主榜
+    # 「指导价」列字段），仅缺失/非数值时回退 best_trim → price_guide[0]。
     # 子榜从锚点快照读同一份 price_map，保证同车跨榜 value 一致。
     _price_map = dict((_anchor or {}).get("value_price_map") or {})
     if not _price_map:  # 全价位榜：本池算评分配置价
+        _annotated = None
         try:
             from modules.engine import trim_annotate as _TA
-            _td = _TA.annotate_all(cands, cfg)
-            for _m, _tdm in _td.items():
-                _bt = next((t for t in (_tdm.get("trims") or [])
-                            if t.get("name") == _tdm.get("best_trim")), None)
-                if _bt and isinstance(_bt.get("price"), (int, float)) and _bt["price"] > 0:
-                    _price_map[_m] = float(_bt["price"])
+            _annotated = _TA.annotate_all(cands, cfg)
         except Exception as _e:
-            print(f"[性价比价格口径] 评分配置价解析失败({_e})，回退区间最低价")
+            print(f"[性价比价格口径] 逐配置表解析失败({_e})，仅用候选池评分配置价")
+        _price_map = _VR.scoring_price_map(cands, _annotated)
     _vr_report = {"status": "skipped"}
     if not getattr(a, "no_value_residual", False):
         _vr_report = _VR.apply(cands, weights=_wv,

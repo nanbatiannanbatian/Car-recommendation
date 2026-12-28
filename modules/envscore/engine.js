@@ -283,6 +283,19 @@ function breakevenKmRange(cars,cond,spread){
   return {km:mid,low:Math.min(lo,hi),high:Math.max(lo,hi),spread:sp};
 }
 
+// ===== v10.80.4：硬条件条目分类（与 engine.py 同源）=====
+// 正向换电缓解（pt>0 / downgrade=false）不是惩罚：不降档、不计「硬条件车」、不标红。
+function isPenaltyHard(h){ return !!(h && (h.downgrade || (h.pt||0)<0)); }
+function findHard(hard, keyword){
+  for(const h of (hard||[])){ if(String(h.label||'').indexOf(keyword)>=0) return h; }
+  return null;
+}
+// 与 Python fmt_pt 同格式：正数带 +，负数用 U+2212，零为空
+function fmtPt(pt,digits){
+  const a=Math.abs(pt).toFixed(digits||0);
+  return (pt>0?'+':(pt<0?'−':''))+a;
+}
+
 // ===== 场景调节（与 engine.py adjust 同源）=====
 function adjust(car,cond){
   const items=[]; let total=0;
@@ -386,21 +399,29 @@ function adjust(car,cond){
   // 地形/方盒子条件已移除（v10.56.0），对应规则同步删除
   // 停放环境/驻车用电/露营/电价档条件已移除（v10.54.0），对应规则同步删除
 
-  return {items:items, total:+total.toFixed(2), hard:hard, verdicts:verdicts(car,cond,eff,d)};
+  return {items:items, total:+total.toFixed(2), hard:hard, verdicts:verdicts(car,cond,eff,d,hard)};
 }
 
 // ===== 逐条件适配判定（与 engine.py verdicts 同源）=====
-function verdicts(car,cond,eff,d){
+function verdicts(car,cond,eff,d,hard){
   const P=car.power, price=car.price;
+  const isSwap=car.swap===true;
+  // hard 未传入（旧式直接调用）时的换电正向缓解：取同一 PHYS.swapAdv 常量
+  const relief=scene=>({label:SWAP_LABEL_JS[scene],pt:PHYS.swapAdv[scene].gain,reason:PHYS.swapAdv[scene].reason,downgrade:false});
   const v={};
   if(cond.operation==='yes'){
     if(P==='BEV'||P==='PHEV'||P==='EREV') v.operation=['适配','营运高频：纯电/插混/增程能耗成本碾压燃油（网约车新能源渗透率76%）'];
-    else v.operation=['不建议','营运高频：燃油/油混能耗成本远高于纯电（硬条件H6 −10）'];
+    else { const h=findHard(hard,'营运'), pt=h?h.pt:-10;
+      v.operation=['不建议','营运高频：燃油/油混能耗成本远高于纯电（硬条件H6 '+fmtPt(pt)+'）']; }
   }
   const wt=cond.winter_temp;
   if(wt==='underm20'){
     if(P==='BEV'){
-      if(price!=null && price<=15) v.winter_temp=['不建议','极寒+低价纯电：续航常腰斩、充电慢（硬条件H2 −12）'];
+      let h=findHard(hard,'极寒');
+      if(!h && hard===undefined && isSwap) h=relief('cold');
+      if(h && isPenaltyHard(h)) v.winter_temp=['不建议','极寒+低价纯电：续航常腰斩、充电慢（硬条件H2 '+fmtPt(h.pt)+'）'];
+      else if(h) v.winter_temp=['适配',h.label+'（'+fmtPt(h.pt,1)+'）：'+h.reason];
+      else if(price!=null && price<=15) v.winter_temp=['不建议','极寒+低价纯电：续航常腰斩、充电慢（硬条件H2 −12）'];
       else v.winter_temp=['谨慎','极寒纯电续航大幅打折，优先换电/大电池/热泵车型'];
     }else if(P==='PHEV'||P==='EREV') v.winter_temp=['适配','发动机余热兜底+加油补能；冬季纯电续航按×0.5~0.7规划'];
     else v.winter_temp=['适配','燃油/油混低温稳定，油耗升高约20-30%'];
@@ -409,7 +430,7 @@ function verdicts(car,cond,eff,d){
   }
   const ak=cond.annual_km;
   if(ak==='under5'){
-    if(P==='BEV') v.annual_km=['不建议','超低里程（<5000km/年）：远低于盈亏平衡点（约1.4万km/年），纯电省回的能源差额抵不过保险溢价与残值差'];
+    if(P==='BEV') v.annual_km=['不建议','超低里程（<5000km/年）：远低于盈亏平衡点（约1.5万km/年），纯电省回的能源差额抵不过保险溢价与残值差'];
     else v.annual_km=['适配','超低里程：能源成本占比极小，油车/油混总花费更低'];
   }else if(ak==='under10'){
     if(P==='BEV') v.annual_km=[(cond.home_charger!=='none'?'谨慎':'不建议'),'低里程：纯电能源节省无法覆盖保险溢价与残值差（TCO 测算见持有成本区块）'];
@@ -418,7 +439,13 @@ function verdicts(car,cond,eff,d){
     v.annual_km=(P!=='ICE')?['适配','高里程：纯电/混动能源成本优势累积']:['谨慎','高里程油费占比高，慎选纯燃油'];
   }
   if(eff!=null && P==='BEV'){
-    if((cond.long_trip_freq==='monthly'||cond.long_trip_freq==='weekly') && eff<d*0.75) v.single_trip=['不建议','长途高频且有效续航'+eff+'km < 需求'+d+'km×0.75（硬条件H4 −10）'];
+    let h=findHard(hard,'长途');
+    if((cond.long_trip_freq==='monthly'||cond.long_trip_freq==='weekly') && eff<d*0.75){
+      if(!h && hard===undefined && isSwap) h=relief('longtrip');
+      if(h && isPenaltyHard(h)) v.single_trip=['不建议','长途高频且有效续航'+eff+'km < 需求'+d+'km×0.75（硬条件H4 '+fmtPt(h.pt)+'）'];
+      else if(h) v.single_trip=['谨慎',h.label+'（'+fmtPt(h.pt,1)+'）：'+h.reason];
+      else v.single_trip=['不建议','长途高频且有效续航'+eff+'km < 需求'+d+'km×0.75（硬条件H4 −10）'];
+    }
     else if(eff<d) v.single_trip=['谨慎','有效续航'+eff+'km 低于单次需求'+d+'km，需途中补能'];
     else v.single_trip=['适配','有效续航'+eff+'km 覆盖单次需求'+d+'km'];
   }else if(P==='BEV'){
@@ -429,7 +456,13 @@ function verdicts(car,cond,eff,d){
   }
   const hc=cond.home_charger;
   if(hc==='none'){
-    if(P==='BEV') v.home_charger=['不建议','无固定充电，纯电日常补能困难（硬条件H1 −15）'];
+    if(P==='BEV'){
+      let h=findHard(hard,'充');
+      if(!h && hard===undefined && isSwap) h=relief('no_charger');
+      if(h && isPenaltyHard(h)) v.home_charger=['不建议','无固定充电，纯电日常补能困难（硬条件H1 '+fmtPt(h.pt)+'）'];
+      else if(h) v.home_charger=['适配',h.label+'（'+fmtPt(h.pt,1)+'）：'+h.reason];
+      else v.home_charger=['不建议','无固定充电，纯电日常补能困难（硬条件H1 −15）'];
+    }
     else if(P==='PHEV'||P==='EREV') v.home_charger=['谨慎','无家充插混/增程长期亏电运行，油耗经济性恶化'];
     else v.home_charger=['适配','加油即走，无充电依赖'];
   }else if(hc==='public'){
@@ -442,15 +475,24 @@ function verdicts(car,cond,eff,d){
   if(pl==='beijing'||pl==='shanghai'){
     const city=pl==='beijing'?'北京':'上海';
     if(P==='BEV') v.plate_limit=['适配',city+'纯电享免费绿牌'];
-    else if(P==='PHEV'||P==='EREV') v.plate_limit=['不建议',city+'插混/增程不享绿牌（北京按油车管理/上海无免费绿牌）（硬条件H7 −8）'];
-    else v.plate_limit=['不建议',city+'燃油/油混需摇号或拍牌（硬条件H5 −8）'];
+    else if(P==='PHEV'||P==='EREV'){ const h=findHard(hard,'插混增程'), pt=h?h.pt:-8;
+      v.plate_limit=['不建议',city+'插混/增程不享绿牌（北京按油车管理/上海无免费绿牌）（硬条件H7 '+fmtPt(pt)+'）']; }
+    else { const h=findHard(hard,'上牌'), pt=h?h.pt:-8;
+      v.plate_limit=['不建议',city+'燃油/油混需摇号或拍牌（硬条件H5 '+fmtPt(pt)+'）']; }
   }else if(pl==='yes'){
-    if(P==='ICE'||P==='HEV') v.plate_limit=['不建议','限牌城市燃油/油混需摇号拍牌（硬条件H5 −8）'];
+    if(P==='ICE'||P==='HEV'){ const h=findHard(hard,'上牌'), pt=h?h.pt:-8;
+      v.plate_limit=['不建议','限牌城市燃油/油混需摇号拍牌（硬条件H5 '+fmtPt(pt)+'）']; }
     else v.plate_limit=['适配','新能源直接上牌'];
   }
   const hy=cond.hold_years;
   if(hy==='under3'){
-    if(P==='BEV') v.hold_years=['不建议','短持有纯电折旧快（硬条件H3 −8）；换电车型车电分离除外'];
+    if(P==='BEV'){
+      let h=findHard(hard,'持有');
+      if(!h && hard===undefined && isSwap) h=relief('short_hold');
+      if(h && isPenaltyHard(h)) v.hold_years=['不建议','短持有纯电折旧快（硬条件H3 '+fmtPt(h.pt)+'）；换电车型车电分离除外'];
+      else if(h) v.hold_years=['适配',h.label+'（'+fmtPt(h.pt,1)+'）：'+h.reason];
+      else v.hold_years=['不建议','短持有纯电折旧快（硬条件H3 −4）；换电车型车电分离除外'];
+    }
     else if(P==='PHEV'||P==='EREV') v.hold_years=['谨慎','短持有插混/增程残值中等受压'];
     else v.hold_years=['适配','短持有燃油/油混残值相对稳'];
   }else if(hy==='over8' && P==='BEV'){
@@ -481,6 +523,7 @@ function verdicts(car,cond,eff,d){
 
 // ===== 能源形式聚合结论 + 画像自检（v10.53.0 / 形式合并 v10.57.0，与 engine.py 同源）=====
 const FORM_CN={ICE:'燃油',HEV:'油混',PHEV:'插混',EREV:'增程',BEV:'纯电'};
+const SWAP_LABEL_JS={no_charger:'无家充·换电缓解',cold:'极寒·换电缓解',short_hold:'短持有·换电合适',longtrip:'长途+换电缓解'};
 // v10.57.0：形式结论按 3 个家族（燃油含油混 / 插混·增程 / 纯电）；逐车标签仍保留油混 vs 燃油
 const FORM_FAMILY={ICE:'FUEL',HEV:'FUEL',PHEV:'NEV',EREV:'NEV',BEV:'BEV'};
 const FAMILY_CN={FUEL:'燃油（含油混）',NEV:'插混·增程',BEV:'纯电'};
@@ -495,7 +538,7 @@ function recommendForm(rows,cond){
     if(!a.members[p]) a.members[p]={power:p,n:0,sum:0};
     a.members[p].n+=1; a.members[p].sum+=(r.composite||0);
     a.n+=1; a.sum+=(r.composite||0); a.adjSum+=(r.adj||0);
-    if(r.hard&&r.hard.length) a.hard+=1;
+    if((r.hard||[]).some(isPenaltyHard)) a.hard+=1;
     const vs=r.verdicts||{};
     for(const k of Object.keys(vs)){ if(vs[k]&&vs[k][0]==='不建议') a.bad+=1; }
     if((r.composite||0)>a.bestScore){ a.best=r.model; a.bestScore=r.composite||0; }
@@ -572,4 +615,3 @@ function checkProfile(cond){
   if(cond.annual_km==='over25'&&cond.single_trip==='under150'&&cond.long_trip_freq==='rare') w.push({level:'info',text:'年里程 2.5 万以上但几乎全是短途：典型城配/网约特征，纯电最合适'});
   return w;
 }
-
