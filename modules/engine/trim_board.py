@@ -111,6 +111,15 @@ def spec_from_trim(trim: dict, base_spec: dict | None = None) -> dict:
         s["wheelbase_mm"] = trim["wheelbase_mm"]
     if trim.get("trunk_l") is not None:
         s["trunk_l"] = trim["trunk_l"]
+    # v10.82.0：前备箱容积 + 电驱集成度结构化透传（覆盖率闸门达标后才进分）。
+    # 此前 168L 前备箱/18合1电驱只在自由文本里，规则层 0 覆盖；字段落地后
+    # 先作事实披露，待全榜覆盖率≥60% 自动启用计分，避免为单车定制口径。
+    if trim.get("frunk_l") is not None:
+        s["frunk_l"] = trim["frunk_l"]
+    if trim.get("edrive_integration_n") is not None:
+        s["edrive_integration_n"] = trim["edrive_integration_n"]
+    if trim.get("edrive_efficiency_pct") is not None:
+        s["edrive_efficiency_pct"] = trim["edrive_efficiency_pct"]
     if trim.get("battery_cooling") is not None:
         s["battery_cooling"] = trim["battery_cooling"]
     # v10.15.5：峰值功率 → 三电「电机功率」项。20/20 覆盖的电机硬件规格参考，

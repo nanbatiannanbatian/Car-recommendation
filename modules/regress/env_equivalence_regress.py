@@ -232,7 +232,7 @@ def main():
         qi = sorted((i[0], float(i[1])) for i in q["items"])
         if ji != qi:
             diffs.append(f"{tag} items js={ji} py={qi}")
-        # v10.80.4：不只比等级，完整比理由文本（防「等级相同但分值与理由各说各话」）
+        # v10.82.0（BUG-181）：不只比等级，完整比理由文本（防「等级相同但分值与理由各说各话」）
         jv = sorted((v[0], v[1], v[2]) for v in j["verdicts"])
         qv = sorted((v[0], v[1], v[2]) for v in q["verdicts"])
         if jv != qv:

@@ -336,6 +336,20 @@ def trim_readme(text: str) -> str:
         head.append(l)
         if l.startswith("> 无模型调用") and "当前版本" in l:
             break
+    # v10.82.1：当前版本行把「当前说明 + 全部历史版本」压在一行（包内 23KB），
+    # 而历史要点已随包在 @references/evolution.md，源码树/GitHub README 保留完整。
+    # 打包期只保留当前版本说明，历史段换成指针，省约 22KB 守住 3MB 余量门槛。
+    _cut = 0
+    _head2: list[str] = []
+    for l in head:
+        if l.startswith("> ") and "当前版本 **v" in l and "。历史 **v" in l:
+            cur, hist = l.split("。历史 **v", 1)
+            _cut += len(hist.encode("utf-8"))
+            _head2.append(cur.rstrip() + "。历史版本要点见 `@references/evolution.md`，源码仓库有完整记录。")
+        else:
+            _head2.append(l)
+    head = _head2
+    assert _cut > 10_000, f"README 当前版本行历史段精简未生效（仅省 {_cut} 字节）"
     # 去掉 head 里可能混入的历史版本引用块(第5行起 > vX)
     head = [l for l in head if not re.match(r'^>\s*v\d+\.\d+', l)]
     # 按 ## 章节切块，只取保留章节
@@ -401,7 +415,7 @@ def strip_changelog(text: str, arc: str) -> str:
     head = text[:idx].rstrip()
     repo = "https://github.com/nanbatiannanbatian/Car-recommendation"
     return head + (f"\n\n---\n\n> **版本演进史（v9.0.0 起）不在 README 内**："
-                   f"逐版要点随包见 `references/evolution.md`，源码仓库 {repo} 亦有完整逐版记录。\n")
+                   f"逐版要点随包见 `@references/evolution.md`，源码仓库 {repo} 亦有完整逐版记录。\n")
 
 
 # v10.76.2：演进史发布包精简（源码树/GitHub 保留完整逐版记录）

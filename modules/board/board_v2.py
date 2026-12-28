@@ -508,29 +508,39 @@ def build(cands: list[dict], cfg: dict, policy: dict,
     from modules.engine import experience_score as ES
     cands = ES.apply_experience(copy.deepcopy(cands), enabled=not no_experience)
     rows = main_board(cands, cfg, weights)
-    # v9.7.3：主榜按「每车最高配置分」评价——统一人工口径（车系base+客观delta）
-    # 所有配置分同量纲百分制，直接排名不再锚定；无配置数据的车沿用原车系分。
+    # v10.82.0 同源修复：主榜按「评分配置分」评价——与报告主榜、指导价、ppw、
+    # 逐配置表锚定同一配置（TA.resolve_score_ref），不再用 best_total 最高配置
+    # 覆盖页面总分/配置名（曾致 MG07 页面显示845版14.99/9.3、报告显示610版12.69/7.62）。
+    # 高配分仍在下拉里可逐配置切换预览；无配置数据的车沿用原车系分。
     from modules.engine import trim_annotate as TA
+    from modules.engine import trim_board as TB
+    by_model = {c["model"]: c for c in cands}
     trim_data = TA.annotate_all(cands, cfg)
+    tdb = TB.load_trims()
     if trim_data:
         for r in rows:
             td = trim_data.get(r["model"])
-            if td and td.get("best_total") is not None:
+            if not td:
+                continue
+            ref, _basis = TA.resolve_score_ref(by_model[r["model"]],
+                                               tdb.get(r["model"]) or {})
+            if not ref:
+                continue
+            hit = next((t for t in td.get("trims", [])
+                        if t.get("name") == ref.get("name")), None)
+            if hit and hit.get("total") is not None:
                 r["series_total"] = r["total"]
-                r["total"] = round(float(td["best_total"]), 1)
+                r["total"] = round(float(hit["total"]), 1)
                 r["config_anchored_total"] = r["total"]
-                r["best_trim"] = td.get("best_trim")
-                r["best_trim_raw"] = td["best_total"]
-                r["best_total_basis"] = td.get("best_source")
-                r["best_confidence"] = td.get("best_confidence")
+                r["best_trim"] = hit["name"]
+                r["best_trim_raw"] = hit["total"]
+                r["best_total_basis"] = "scoring_ref"
+                r["best_confidence"] = hit.get("confidence")
                 r["score_basis"] = "annotated_trim"
-                best_detail = next((t for t in td.get("trims", [])
-                                    if t.get("name") == r["best_trim"]), None)
-                r["best_trim_detail"] = best_detail
+                r["best_trim_detail"] = hit
         rows.sort(key=lambda r: (-r["total"], r["model"]))
         for i, r in enumerate(rows, 1):
             r["rank"] = i
-    by_model = {c["model"]: c for c in cands}
     for r in rows:
         r["fact_ref"] = fact_columns(by_model[r["model"]], facts, policy)
         # v9.7.29：弗迪电芯代际+闪充标记带进 fact_ref（事实库有则显示）
@@ -555,6 +565,9 @@ def build(cands: list[dict], cfg: dict, policy: dict,
         # v9.6.0：主榜单表多列所需字段随行带出（页面只读，不改分）
         _c = by_model[r["model"]]
         r["trim"] = _c.get("trim")
+        # v10.82.0：前备箱/电控集成结构化事实随行带出（与报告 score_rows 同源，仅披露不计分）
+        r["frunk_l"], r["edrive_integration_n"], r["edrive_efficiency_pct"] = (
+            LB._cargo_edrive_facts(_c, tdb))
         r["evidence_status"] = _c.get("evidence_status")
         # v10.50.0：生命周期走确证层统一入口（与 report.md 同源，根治 HTML「—」/
         # MD「在售」分裂）——此前原样透传候选池字段，18 台无标注车显示「—」，

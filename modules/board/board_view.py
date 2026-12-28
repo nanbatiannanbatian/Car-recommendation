@@ -111,7 +111,7 @@ MAIN_BOARD_COLUMNS = [
     # 2026-11-21：主榜直接展示权威碰撞成绩（用户要求「有成绩的要看得见」）。
     # 展示的是 crash 字段解析出的体系+成绩；「在测」= 已抽车未出成绩；「—」= 无成绩。
     "crash",
-    "evidence", "period", "kwh_per_wan", "cell_brand", "verdict",
+    "evidence", "period", "kwh_per_wan", "cell_brand", "cargo_edrive", "verdict",
 ]
 
 
@@ -397,6 +397,8 @@ MAIN_COL_LABELS = {
     # 列名直接写成人话，值已经是中文状态词。
     "period": "生命周期状态",
     "crash": "碰撞成绩", "kwh_per_wan": "kWh/万元", "cell_brand": "电池来源",
+    # v10.82.0：前备箱容积 / 电驱集成度，仅事实披露不计分（覆盖率闸门达标前）
+    "cargo_edrive": "前备箱/电控",
     "verdict": "评价（优缺点/适合人群/建议）",
 }
 
@@ -593,6 +595,15 @@ def main_cell(key: str, row: dict, cand: dict, grade: str = "") -> str:
         vr = cand.get("value_residual") or {}
         v = vr.get("ppw")
         return f"{float(v):.3f}" if isinstance(v, (int, float)) else "—"
+    if key == "cargo_edrive":
+        # v10.82.0：前备箱容积 / 电驱集成度事实披露（不计分，覆盖率闸门达标后才启用）
+        bits = []
+        f, n = cand.get("frunk_l"), cand.get("edrive_integration_n")
+        if isinstance(f, (int, float)) and f > 0:
+            bits.append(f"{f:g}L")
+        if isinstance(n, (int, float)) and n > 0:
+            bits.append(f"{n:g}合1")
+        return " / ".join(bits) if bits else "—"
     if key == "sales":
         v = fr.get("趋势月销")
         if v in (None, "—", ""):

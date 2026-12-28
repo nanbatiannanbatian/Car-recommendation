@@ -350,15 +350,19 @@ function renderForm(rows,cond){
  *   画像，node 实跑本文件 vs Python engine，调整分/硬条件/续航/TCO 必须一致——
  *   防两套口径漂移（项目"禁止两处系数"纪律）。
  *
- * 这是 modules/envscore 的交互侧核心：给一台车 + 一套用车条件（15 项），算出
+ * 这是 modules/envscore 的交互侧核心：给一台车 + 一套用车条件（11 项），算出
  *   1) rangeCalc / effRange：真实续航（PHYS 物理常数，服务端与浏览器同源）
- *   2) adjust：环境分（15 项用车条件的软加减分 + 硬闸门 hard 标记 + 逐条件判定）
+ *   2) adjust：环境分（11 项用车条件的软加减分 + 硬条件/正向缓解条目 + 逐条件判定）
  *   3) tco：8 年持有成本测算（仅披露不入分）
  *   4) compositeTier：按综合分划 T1/T2/T3
  *
  * 依赖注入（构建时由 build_energy_compare.py 写入，不要在本文件里写死）：
  *   PHYS  —— 物理常数 + TCO 常量对象，来自 modules/physics/ev_range_model.py 与 envscore/engine.py
  *   （车列表 CARS、条件表 FACTORS 由页面注入，本文件只消费）
+ *
+ * v10.82.0（BUG-181）：正向换电缓解与惩罚分流。isPenaltyHard(h) = downgrade 或 pt<0，
+ *   recommendForm 仅对惩罚计硬条件车；adjust 将实际 hard 传给 verdicts，后者用实际
+ *   条目标签/分值（H3 −4），显式 hard=[] 不回退缓解；超低里程阈值文案统一约1.5万km/年。
  *
  * 纪律：本文件不放任何 DOM 操作。页面渲染（render/resetAll）留在
  * build_energy_compare.py 的模板里；node 回归只跑本文件的纯函数。
@@ -625,14 +629,14 @@ function breakevenKmRange(cars,cond,spread){
   return {km:mid,low:Math.min(lo,hi),high:Math.max(lo,hi),spread:sp};
 }
 
-// ===== v10.80.4：硬条件条目分类（与 engine.py 同源）=====
+// ===== v10.82.0（BUG-181）：硬条件条目分类（与 engine.py 同源）=====
 // 正向换电缓解（pt>0 / downgrade=false）不是惩罚：不降档、不计「硬条件车」、不标红。
 function isPenaltyHard(h){ return !!(h && (h.downgrade || (h.pt||0)<0)); }
 function findHard(hard, keyword){
   for(const h of (hard||[])){ if(String(h.label||'').indexOf(keyword)>=0) return h; }
   return null;
 }
-// 与 Python fmt_pt 同格式：正数带 +，负数用 U+2212，零为空
+// 与 Python fmt_pt 同格式：正数带 +，负数用 U+2212，零为 0
 function fmtPt(pt,digits){
   const a=Math.abs(pt).toFixed(digits||0);
   return (pt>0?'+':(pt<0?'−':''))+a;

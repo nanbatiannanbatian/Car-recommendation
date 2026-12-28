@@ -2329,3 +2329,24 @@ sales_index 的级别维度**实际不可用**：
 ### 验收
 - layout 18/18、bug 176/176、sync_safety_scores selftest 通过。
 - 202611 出榜仍被级别口径门禁拦截：24 款候选无 levels.json 官方级别缓存（auto_levels 联网 9 款仅补 1 款海豹06EV），按规程不拼旧数据、不手写未核验级别，如实报告失败。
+
+> AI生成
+
+## v10.82.0 · BUG-181 换电正向缓解与硬条件惩罚分流（2026-12-28）
+
+### 为什么要改
+换电纯电在无家充/极寒/短持有/长途四类场景会在 `hard` 中拿到正分缓解（+2.5/+1.5/+1.5/+1.0，`downgrade=False`），原实现把「`hard` 非空/存在条目」当作硬条件触发：
+- `engine.analyze` 与原 `engine.js` render 的 `hard.some(h => h.downgrade)`/类似宽口径把正向缓解也降一档；原本 T1 的换电车可能因此掉到 T2。
+- `recommend_form` 按 `r.hard` 非空统计硬条件车数，三台换电车会被误报 3 款硬条件车/不建议项。
+- `verdicts` 不读调用方实际 `hard`，自己另写静态分值与回退；H3 文案仍写 −8，而 `adjust` 已改 −4；极寒非换电中高价车需按自身分支判定，不能冒领换电缓解。
+- 页面把全部 `hard` 当红标硬条件，生成器还本地复制了一份 `SWAP_ADVANTAGE`（longtrip 理由与引擎不同源），回归只比 JS/Python 结果一致，缺少独立 JS 语义断言。
+
+### 改动
+- `modules/envscore/engine.py`：新增 `is_penalty_hard(h)`（`downgrade` 或 `pt<0` 才是惩罚）、`fmt_pt`（正号/Unicode U+2212 负号/零空）、`_find_hard` 与 `SWAP_LABELS`；`verdicts(car,cond,eff,d,hard)` 读实际 `hard` 条目生成等级+理由全文，四类换电缓解判定为适配/适配/适配/谨慎并显示实际分；普通纯电 H1−15/H3−4/H4−10 仍是真惩罚；仅 `h is None and hard is None and is_swap` 兼容回退，显式 `hard=[]` 不回退；`analyze` 降档与 `recommend_form` 硬条件计数只计惩罚；selftest 增加四场景、分级、形式统计与兼容边界断言。
+- `modules/envscore/engine.js`：镜像 `isPenaltyHard/findHard/fmtPt`，`adjust` 将实际 `hard` 传给 `verdicts`，`recommendForm` 只计惩罚；超低里程提示统一「约1.5万km/年」（Python 校准口径）。
+- `modules/envscore/build_energy_compare.py`：删除本地 `SWAP_ADVANTAGE` 复制，改为从引擎 import 的别名（单一事实源）；渲染层用 `isPenaltyHard` 决定是否降档/标红，明细把惩罚（红）与换电缓解（绿，注明正向、不降档、不计硬条件车）分开显示；方法区短持有 −4 并对齐说明。
+- `modules/board/cross_energy_sections.py`、`build_energy_form_guide.py`：主榜硬条件下拉列分开披露惩罚与「缓解·」条目；形式表头改「硬条件惩罚车数」；推荐结论把惩罚与正向缓解分列；方法文案 H3 −4 与四类缓解分值/边界。
+- 回归：`bug_regression.py` 新增 `BUG-181/t181`（真实行为+源码锁+展示口径）；`negative_regression.py` 新增 `t181` 源码负向探针（抹掉 `def is_penalty_hard(h):` 必须 FAIL）；`env_options_test.js` 新增独立合成夹具断言（四场景 exact 等级/全文/分值、非空硬条件、普通纯电惩罚、总分为0/2.5/3/−2 等、形式统计 hard0 bad0/普通 hard3 bad3、未传 hard 回退边界）；`env_equivalence_regress.py` 已比较完整理由文本并注入真实 `SWAP_ADVANTAGE`。
+
+### 验收
+- Python 引擎自检通过；BUG-181 行为/源码断言通过且负向探针检出；JS 独立行为断言、126 组双端等价（等级+完整理由）、页面重建后的页面/节点回归结果见本次最终交付说明。

@@ -268,6 +268,36 @@ def _dim_notes(c: dict) -> dict:
     return {k: v for k, v in out.items() if v}
 
 
+def _cargo_edrive_facts(c: dict, tdb: dict) -> tuple:
+    """从评分配置读前备箱/电控集成结构化事实；(frunk_l, edrive_n, eff_pct)，缺则 None。
+
+    只作事实披露，不参与任何打分；覆盖率闸门见 spec_score.new_rule_gate。
+    """
+    entry = tdb.get(c.get("model")) or {}
+    trims = entry.get("trims") or []
+    if not trims:
+        return None, None, None
+    want = c.get("scored_trim_used") or (c.get("trim") or {}).get("name")
+    hit = next((t for t in trims if want and t.get("name") == want), None)
+    if hit is None:
+        # 页面链路的候选中没有 scored_trim_used、配置名又是简称（如「610 激光雷达版」），
+        # 走与打分同源的评分配置解析入口，避免只披露到条目级字段而漏掉 frunk_l。
+        try:
+            from modules.engine import trim_annotate as _TA
+            ref, _basis = _TA.resolve_score_ref(c, entry)
+            if ref:
+                hit = next((t for t in trims if t.get("name") == ref.get("name")), None)
+        except Exception:
+            pass
+    if hit is None:
+        # 无评分配置名时退回条目级事实（MG07 人工库写法），不跨配置臆造
+        hit = entry if any(k in entry for k in ("frunk_l", "edrive_integration_n")) else None
+    if hit is None:
+        return None, None, None
+    return (hit.get("frunk_l"), hit.get("edrive_integration_n"),
+            hit.get("edrive_efficiency_pct"))
+
+
 def score_rows(cands: list[dict], cfg: dict, weights: list[float] | None = None) -> list[dict]:
     """weights 为按 dimensions 顺序的权重向量；缺省用配置里的基准权重。
 
@@ -286,8 +316,15 @@ def score_rows(cands: list[dict], cfg: dict, weights: list[float] | None = None)
         w = {d["key"]: float(d["weight"]) for d in dims}
     tot = sum(w.values()) or 1.0
     w = {k: v / tot for k, v in w.items()}   # 排除维度后重归一化
+    # v10.82.0：前备箱/电控集成度事实（只披露不计分，待全榜覆盖率闸门达标才进分）
+    try:
+        from modules.engine import trim_board as _TB
+        _tdb_facts = _TB.load_trims()
+    except Exception:
+        _tdb_facts = {}
     rows = []
     for c in cands:
+        _frunk, _edrive_n, _edrive_eff = _cargo_edrive_facts(c, _tdb_facts)
         sc = c.get("scores") or {}
         missing = [k for k in w if k not in sc]
         total = sum(float(sc.get(k, 0)) * w[k] for k in w) * 10
@@ -333,6 +370,9 @@ def score_rows(cands: list[dict], cfg: dict, weights: list[float] | None = None)
             # v10.81.1：每万元产品力(ppw)与价位档审计透传给页面主榜——
             # 与报告 top_table 同源，读者才能看见「低价档账面效率更高、但 value 是档内相对分」。
             "value_residual": c.get("value_residual") or {},
+            # v10.82.0：前备箱/电控集成度结构化事实（仅披露，不计分）
+            "frunk_l": _frunk, "edrive_integration_n": _edrive_n,
+            "edrive_efficiency_pct": _edrive_eff,
         })
     rows.sort(key=lambda r: -r["total"])
     return rows
@@ -552,29 +592,41 @@ def evidence_coverage(cands: list[dict], cfg: dict, sources: list[dict]) -> dict
 
 # ---------------------------------------------------------------- 决策矩阵与权重情景
 def with_config_scores(cands: list[dict], cfg: dict) -> list[dict]:
-    """把候选的 scores 替换为「主榜同款最高配置」的 scores —— 判档与主榜同源。
+    """把候选的 scores 替换为「评分配置」的 scores —— 判档/主榜/指导价/ppw/逐配置五处同源。
 
-    v9.7.43 根因修复：此前 tier_report/robust_report 用候选池车系基础分
-    （如 MG07 的 610版 84.0），而主榜 board_v2 用最高配置锚定分（845版 88.0），
-    造成「主榜第2、档位判定却 0/60 进不了前三」的口径打架。
-    本函数用 trim_annotate.annotate_all 现算 best_trim.scores，深拷贝注入，
-    不污染原始候选；无配置数据的车保留原 scores（score_basis=series_base）。
+    v9.7.43 用 best_trim（逐配置总分最高的高配）覆盖车系基础分，解决了当时的
+    「判档 vs 主榜」分叉；但 v10.81.0 修完 BUG-179 后，主榜指导价与 ppw 分母
+    已统一锚定候选池指定的评分配置（resolve_score_ref），于是暴露出新分叉：
+    MG 07 主榜显示 610 激光雷达版 12.69 万，三电/总分却取 845 版（9.3），
+    逐配置表按 610 版显示 7.62——同页自相矛盾。
+
+    现改为走 trim_annotate.resolve_score_ref（评分配置唯一解析入口）取同一配置
+    的 annotated scores，深拷贝注入、不污染原始候选；无配置数据的车保留原 scores。
+    best_trim 的高配分仍在逐配置表内可切换查看，不再冒充主榜分。
     """
     import copy
     from modules.engine import trim_annotate as TA
+    from modules.engine import trim_board as TB
     out = copy.deepcopy(cands)
     td_all = TA.annotate_all(out, cfg)
     if not td_all:
         return out
+    trims_db = TB.load_trims()
+    dim_keys = [d["key"] for d in cfg.get("dimensions", [])]
     for c in out:
         td = td_all.get(c.get("model")) or {}
-        best_name = td.get("best_trim")
-        best = next((t for t in td.get("trims", []) if t.get("name") == best_name), None)
-        sc = (best or {}).get("scores")
-        if sc and all(k in sc for k in (d["key"] for d in cfg.get("dimensions", []))):
+        entry = trims_db.get(c.get("model")) or {}
+        ref, basis = TA.resolve_score_ref(c, entry)
+        if not ref:
+            continue
+        hit = next((t for t in (td.get("trims") or [])
+                    if t.get("name") == ref.get("name")), None)
+        sc = (hit or {}).get("scores")
+        if sc and all(k in sc for k in dim_keys):
             c["scores"] = sc
             c["score_basis"] = "annotated_trim"
-            c["scored_trim_used"] = best_name
+            c["scored_trim_used"] = ref.get("name")
+            c["scored_trim_basis"] = basis
     return out
 
 
@@ -1658,8 +1710,8 @@ def top_table(cands: list[dict], cfg: dict, weights: list[float] | None = None,
     # v10.81.1：主榜并列「每万元产品力(ppw)」事实参考列（不计分、不改排名）——
     # 低价档 ppw 天然更高是客观梯度（本池 ≤15万 0.710 vs >25万 0.277，2.57 倍），
     # 但 value 是同价位档内相对分、跨档不可比；只给 value 会让读者误以为各档性价比等值。
-    L.append("| 名次 | 车型 | 评分配置 | 指导价 | 每万元产品力 | 趋势月销 | 加权分 | 名次区间(95%) | 同档组 | 碰撞成绩 | 气囊 侧/帘/中 | 证据 | 生命周期状态 |")
-    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    L.append("| 名次 | 车型 | 评分配置 | 指导价 | 每万元产品力 | 趋势月销 | 加权分 | 名次区间(95%) | 同档组 | 碰撞成绩 | 气囊 侧/帘/中 | 证据 | 前备箱/电控 | 生命周期状态 |")
+    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for i, r in enumerate(ranked):
         c = by.get(r["model"], {})
         trim = c.get("trim") or {}
@@ -1692,9 +1744,15 @@ def top_table(cands: list[dict], cfg: dict, weights: list[float] | None = None,
         _vr = c.get("value_residual") or {}
         _ppw = _vr.get("ppw")
         _ppw_txt = f"{_ppw:.3f}" if isinstance(_ppw, (int, float)) else "—"
+        _cargo_bits = []
+        if isinstance(r.get("frunk_l"), (int, float)) and r["frunk_l"] > 0:
+            _cargo_bits.append(f"{r['frunk_l']:g}L")
+        if isinstance(r.get("edrive_integration_n"), (int, float)) and r["edrive_integration_n"] > 0:
+            _cargo_bits.append(f"{r['edrive_integration_n']:g}合1")
+        _cargo_txt = " / ".join(_cargo_bits) if _cargo_bits else "—"
         L.append(f"| {i+1} | **{r['model']}** | {tname or '—'}{ladder_mark} | {price} | {_ppw_txt} | {stxt} | "
                  f"{r['total']:.1f} | {civ or '—'} | {gid[i]} | "
-                 f"{_crash_short(c)} | {airbag_tags(c)} | {r['evidence']} | {lcs or '在售'} |")
+                 f"{_crash_short(c)} | {airbag_tags(c)} | {r['evidence']} | {_cargo_txt} | {lcs or '在售'} |")
     L.append("")
     spans = [f"第 {g[0]+1}" + (f"–{g[-1]+1}" if len(g) > 1 else "") +
              f" 名（{len(g)} 款）" for g in groups]
@@ -1756,6 +1814,10 @@ def top_table(cands: list[dict], cfg: dict, weights: list[float] | None = None,
                  f"但也不能当成测出来的分数**）；本表（前 {len(ranked)} 名）共 {_n_imp} 个插补格。"
                  "三电/空间/性价比是纸面可判定维，永不带 ≈。"
                  "页面「总分构成」同一口径（虚线下划线＋≈，悬停看锚点与样本数）。")
+        L.append("")
+        L.append("> **前备箱/电控列**：结构化事实披露，**不计分**。电控集成度与前备箱容积的规则项"
+                 "已落地，需全榜覆盖率 ≥60% 才启用计分（当前前备箱 7/28、电控 1/28），"
+                 "避免少数车型补采字段造成单车定制加分。")
         L.append("")
     # v10.75.0：持有成本退出计分，但三年保值率仍是可查事实（只展示、不入任何分数）
     try:

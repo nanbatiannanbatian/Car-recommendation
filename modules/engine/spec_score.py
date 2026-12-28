@@ -287,7 +287,70 @@ def check_single_credit(parts: list) -> str | None:
     return None
 
 
-def powertrain_parts(s):
+# ---------------------------------------------------------------- 新规则覆盖率闸门
+# v10.82.0：新增「电控集成度（18合1/能量域）」与「前备箱容积」两项规则，
+# 但全榜结构化覆盖尚低（frunk 7/28≈25%、edrive 1/28≈4%）。
+# 按「缺数据 ≠ 差」纪律，若此刻启用，只会给少数补采字段的车加分，实质是
+# 单车定制口径。故设覆盖率闸门 ≥60% 才启用计分，当前仅结构化采集与披露。
+NEW_RULE_COVERAGE_MIN = 0.60
+NEW_RULE_FIELDS = {"edrive": "edrive_integration_n", "frunk": "frunk_l"}
+
+
+def new_rule_gate(cands: list[dict], trims_db: dict | None = None,
+                  min_coverage: float = NEW_RULE_COVERAGE_MIN) -> dict:
+    """返回 {edrive: bool, frunk: bool, coverage: {...}}；两处调用共用同一闸门。"""
+    if trims_db is None:
+        try:
+            from modules.engine import trim_board as _TB
+            trims_db = _TB.load_trims()
+        except Exception:
+            trims_db = {}
+    models = [c.get("model") for c in (cands or []) if c.get("model")]
+    n = len(models)
+    cov = {}
+    for key, field in NEW_RULE_FIELDS.items():
+        have = 0
+        for m in models:
+            entry = trims_db.get(m) or {}
+            if any((t or {}).get(field) is not None for t in (entry.get("trims") or [])):
+                have += 1
+        ratio = have / n if n else 0.0
+        threshold = min_coverage
+        if key == "edrive":
+            threshold = float((_pt_rules().get("edrive") or {}).get("min_coverage") or min_coverage)
+        cov[key] = {"have": have, "n": n, "ratio": round(ratio, 4),
+                    "min_coverage": threshold, "enabled": (n > 0 and ratio >= threshold)}
+    return {**{k: v["enabled"] for k, v in cov.items()}, "coverage": cov}
+
+
+def edrive_parts(s: dict) -> list[tuple]:
+    """电控集成度规则项（仅 new_rules=True 时由 powertrain_parts 追加）。"""
+    n = _n(s.get("edrive_integration_n"))
+    if n is None:
+        return []
+    er = _pt_rules().get("edrive") or {}
+    hit = _band_points(n, er.get("bands") or [], "min_n", "min")
+    pts, label = hit if hit else (float(er.get("default", 0.0)), "常规集成")
+    return [("电控集成", float(pts), f"{n:g}合1 {label} +{pts:g}")]
+
+
+def frunk_parts(s: dict) -> list[tuple]:
+    """前备箱容积规则项（与后备厢分列，同属装载空间）。"""
+    v = _n(s.get("frunk_l"))
+    if v is None:
+        return []
+    if v >= 150:
+        pts, label = 0.25, "≥150L 大容积前备箱"
+    elif v >= 80:
+        pts, label = 0.15, "≥80L 前备箱"
+    elif v >= 40:
+        pts, label = 0.08, "≥40L 前备箱"
+    else:
+        pts, label = 0.0, "<40L 前备箱"
+    return [("前备箱", pts, f"前备箱 {v:g}L {label} +{pts:g}")]
+
+
+def powertrain_parts(s, new_rules: bool = False):
     """三电各加减项的**分解**（规则唯一出处，score_powertrain 与 rule_adjust 共用）。
 
     返回 [(项名, 分值, 展示文本)]。**参数缺失的项不出现**——这样 rule_adjust
@@ -405,6 +468,8 @@ def powertrain_parts(s):
         else:
             pts = float((R.get("cooling") or {}).get("other_known", -0.2))
             parts.append(("冷却", pts, f"{cool} {pts:g}"))
+    if new_rules:
+        parts.extend(edrive_parts(s))
     # 【出口强制校验】同一硬件只许计一次：谁把平台分/快充分改成同时为正，
     # 这里立刻抛错（而不是静默生成一个虚高的三电分）。
     _viol = check_single_credit(parts)
@@ -453,20 +518,20 @@ def powertrain_single_credit_audit(specs: list) -> dict:
 POWERTRAIN_GROUPS = {
     "电池": ("电芯", "电池容量", "续航", "冷却", "快充"),
     "电机": ("电机功率",),
-    "电控": ("高压平台",),
+    "电控": ("高压平台", "电控集成"),
 }
 # 三电维内部三组的名义权重（仅用于披露占比说明，不参与打分）
 #   电池占比最高（成本 40–50%、本池规则项最多）；电机/电控受限于结构化数据覆盖。
 POWERTRAIN_GROUP_WEIGHT = {"电池": 0.55, "电机": 0.20, "电控": 0.25}
 
 
-def powertrain_group_parts(s) -> dict:
+def powertrain_group_parts(s, new_rules: bool = False) -> dict:
     """把三电规则项按「电池 / 电机 / 电控」三组返回（用于披露，不用于打分）。
 
     返回 {组名: [(项名, 分值, 展示文本), ...]}。
     """
     out: dict[str, list] = {g: [] for g in POWERTRAIN_GROUPS}
-    for name, v, text in powertrain_parts(s):
+    for name, v, text in powertrain_parts(s, new_rules=new_rules):
         placed = False
         for g, items in POWERTRAIN_GROUPS.items():
             if name in items:
@@ -534,10 +599,10 @@ def main_board_powertrain_cap(score: float, measured: bool = True) -> float:
     return round(soft_ceiling(float(score), MAIN_PT_CAP, MAIN_PT_KNEE), 2)
 
 
-def score_powertrain(s):
+def score_powertrain(s, new_rules: bool = False):
     """三电：补能速度 > 电池容量 > 电芯品牌；合计走软上限，不硬顶满分。"""
     raw, why = 0.0, []
-    for _name, v, desc in powertrain_parts(s):
+    for _name, v, desc in powertrain_parts(s, new_rules=new_rules):
         raw += v
         why.append(desc)
     score = powertrain_soft_score(raw)
@@ -608,7 +673,7 @@ def score_control(s):
     return base, why
 
 
-def space_parts(s):
+def space_parts(s, new_rules: bool = False):
     """空间维规则项分解（规则唯一出处）。
 
     **业内惯例 + 大众认知的拍板（2026-11-22）**：
@@ -650,13 +715,15 @@ def space_parts(s):
     seats = _n(s.get("seats"))
     if seats is not None and seats >= 6:
         parts.append(("座位", 0.4, "六座 +0.4"))
+    if new_rules:
+        parts.extend(frunk_parts(s))
     return parts
 
 
-def score_space(s):
+def score_space(s, new_rules: bool = False):
     """空间：轴距（乘坐）+ 后备厢容积（装载）双判，座位数加成。"""
     base, why = 6.4, []
-    for _name, v, desc in space_parts(s):
+    for _name, v, desc in space_parts(s, new_rules=new_rules):
         base += v
         why.append(desc)
     return base, why

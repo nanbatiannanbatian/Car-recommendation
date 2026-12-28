@@ -88,7 +88,7 @@ PHYS_MODEL = {
     "tire": ERM.TIRE_PRESSURE_MULT, "tireType": ERM.TIRE_TYPE_MULT, "load": ERM.LOAD_MULT,
 }
 
-# 换电场景优势：单一事实源在 engine.py 的 SWAP_ADVANTAGE（v10.80.4 起不再本地复制，
+# 换电场景优势：单一事实源在 engine.py 的 SWAP_ADVANTAGE（v10.82.0/BUG-181 起不再本地复制，
 # 否则页面注入文案与 Python 判定各说各话）。此名保留为注入用的别名。
 
 # 统一的 8 维产品力框架（能源中性）：powertrain 由"三电"改为"动力总成"

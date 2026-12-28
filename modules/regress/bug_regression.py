@@ -73,7 +73,7 @@ CASES = [
     ("BUG-048", "候选池漏收主流车(Model3/极氪007)未联网盘点", "v9.7.43"),
     ("BUG-049", "销量数据缺失(None)被误判无交付降T3(极氪007)", "v9.7.43"),
     ("BUG-050", "补录车销量用单月冒充趋势/假方法名(Model3/e7)", "v9.7.43"),
-    ("BUG-051", "判档用车系基础分、主榜用配置锚定分(两套口径打架)", "v9.7.43"),
+    ("BUG-051", "判档用车系基础分、主榜用配置锚定分(两套口径打架)→v10.82.0 进一步统一为评分配置同源(指导价/ppw/8维分/逐配置五处同配置),不再用best_trim高配覆盖主榜", "v10.82.0"),
     ("BUG-052", "note文案与crash结构字段矛盾无人校验(铁律不可执行)", "v9.7.43"),
     ("BUG-053", "同源车维度分无据大差异(007GT value/cabin被压低)", "v9.7.43"),
     ("BUG-054", "Euro NCAP成绩被当无成绩降权(007GT safety 7.2<无成绩车)", "v9.7.43"),
@@ -201,6 +201,8 @@ CASES = [
     ("BUG-178", "bootstrap重建执行命令注入面(上架审计驳回):subprocess.run(cmd,shell=True)执行paths.spec()命令串,命令构造权交外部规格表→规格表改结构化script/args(无可执行命令串),执行器固定sys.executable+包根内.py校验+参数列表直传shell=False,篡改样本(路径穿越/注入字符/不存在)全拒", "v10.80.2"),
     ("BUG-179", "性价比分母错配主榜评分配置:取trim_annotate.best_trim(逐配置最高分高配)当ppw分母,与产品力/主榜指导价非同一配置(MG07 12.69→14.99、奥迪E5 23.59→26.99错进>25万档、Model3 23.55→25.95错进>25万档)→scoring_price优先候选池trim.price,仅缺失/非数值回退best_trim→price_guide[0],三车性价比倒挂消失", "v10.81.0"),
     ("BUG-180", "跨价位性价比只见档内value、不见账面效率ppw:summary只留档中位与value调整量,读者看不到低价档每万元产品力天然更高(实测≤15万0.710 vs >25万0.277,2.57倍),易把跨档不可比的value当绝对性价比→score_rows透传value_residual+summarize落盘detail/bins_n+报告/页面并列ppw列与四档中位参考线,value算法不动(仍档内残差防低价偏置)", "v10.81.1"),
+    ("BUG-181", "换电正向缓解被当作硬条件惩罚:verdicts查静态分/自带旧回退,analyze与形式统计把pt>0的缓解项误计为硬条件车并降档→判定改读实际hard条目(H3实际−4),仅downgrade或pt<0才降档/计惩罚,换电缓解独立绿标不降档;builder共享SWAP_ADVANTAGE及逐车字段,JS镜像与独立行为断言同步", "v10.82.0"),
+    ("BUG-182", "MG07三电7.62/9.3口径分裂+18合1电控与168L前备箱规则零覆盖:with_config_scores/board_v2用best_trim(845版14.99万·9.3)覆盖主榜而指导价/ppw/逐配置锚610版12.69万·7.62→统一走resolve_score_ref评分配置五处同源;新增frunk_l/edrive_integration_n结构化字段与规则项+覆盖率闸门≥60%(当前7/28与1/28仅披露不计分),避免为单车定制加分", "v10.82.1"),
 ]
 
 
@@ -1048,31 +1050,41 @@ def t050():
 
 
 def t051():
-    """判档分必须与主榜展示分同源（最高配置锚定分），不许两套口径打架。"""
+    """判档分必须与主榜评分配置/指导价/ppw/逐配置同源，不许两套口径打架。"""
     from modules.engine import leaderboard as L
+    from modules.engine import trim_annotate as TA
+    from modules.engine import trim_board as TB
+    from modules.engine import value_residual as VR
     src_pipeline = _read("pipeline.py")
     src_lb = _read("leaderboard.py")
-    # 源码级：pipeline 判档前必须注入配置分；with_config_scores 单点定义
     assert "with_config_scores" in src_lb, "缺判档配置分注入函数"
     assert "with_config_scores(passed, cfg)" in src_pipeline, "pipeline 判档未注入配置分"
     assert "--no-config-anchor" in src_pipeline, "缺回退开关"
-    # 数据级：with_config_scores 注入后分数==主榜best_total，配置名同步
+    assert "resolve_score_ref" in src_lb, "判档配置分未走评分配置唯一解析入口"
     cfg = json.load(open(str(paths.cat("car_midsedan_allprice.json")), encoding="utf-8"))
     cands = json.load(open(os.path.join(HERE,"runs","midsedan_bev_1218_202610","candidates_allprice.json"), encoding="utf-8"))["candidates"]
-    from modules.engine import trim_annotate as TA
     injected = L.with_config_scores(cands, cfg)
     td = TA.annotate_all(cands, cfg)
+    db = TB.load_trims()
+    pm = VR.scoring_price_map(cands)
     by = {c["model"]: c for c in injected}
+    W = {d["key"]: d["weight"] for d in cfg["dimensions"]}
     for m in ("MG 07 纯电", "深蓝L06", "特斯拉Model 3"):
         c = by[m]
+        raw = next(x for x in cands if x["model"] == m)
+        ref, _basis = TA.resolve_score_ref(raw, db.get(m) or {})
+        assert ref is not None, f"{m}评分配置解析失败"
         assert c.get("score_basis") == "annotated_trim", f"{m}判档未用配置分"
-        best_total = td[m]["best_total"]
-        # 用配置分按权重算总分，应等于主榜 best_total
-        W = {d["key"]: d["weight"] for d in cfg["dimensions"]}
+        hit = next(t for t in td[m]["trims"] if t.get("name") == ref.get("name"))
         tot = sum(c["scores"][k]*W[k] for k in W)/sum(W.values())*10
-        assert abs(round(tot,1) - round(float(best_total),1)) <= 0.1, f"{m}判档分{tot:.1f}≠主榜{best_total}"
-        assert c.get("scored_trim_used") == td[m]["best_trim"], f"{m}配置名未同步"
-    return "判档分=主榜配置锚定分（MG07=88.0/845版、深蓝L06=87.8/670版），配置名同源"
+        assert abs(round(tot,1) - round(float(hit["total"]),1)) <= 0.1, \
+            f"{m}判档分{tot:.1f}≠评分配置分{hit['total']}"
+        assert c.get("scored_trim_used") == ref.get("name"), f"{m}配置名未同步到评分配置"
+        assert abs(float(pm[m]) - float(raw["trim"]["price"])) < 0.005, f"{m}ppw分母未对齐评分配置价"
+    # 反向注入：MG07 主榜不得再取 best_trim(845版) 分数冒充当下的 610 版
+    assert td["MG 07 纯电"]["best_trim"] != by["MG 07 纯电"]["scored_trim_used"], \
+        "MG07 主榜仍被 best_trim 高配覆盖"
+    return "判档分=评分配置分=指导价/ppw/逐配置同源（不再用best_trim高配覆盖主榜）"
 
 
 def t052():
@@ -6332,6 +6344,176 @@ def t180():
     return "账面效率ppw与档内相对value分列展示/四档中位同源落盘/跨档不可比说明/反向注入生效"
 
 
+def t181():
+    """BUG-181：换电正向缓解不是硬条件惩罚（v10.82.0）。
+
+    事故：短持有/无家充等条件下换电车型在 hard 中拿到正分缓解（downgrade=False），
+    但 analyze() 与 recommend_form() 仅判断 hard 非空/存在即当作硬条件车并降档；
+    verdicts() 另写静态分值（H3−8 等）与 adjust() 实际 hard 脱节；页面把缓解红标。
+    修法：is_penalty_hard(h) = downgrade 或 pt<0；只有惩罚项才降档/计硬条件车，
+    verdicts(car,cond,eff,d,hard) 取实际条目；H3统一 −4；builder 同源四场景常量。
+    """
+    from modules.envscore import engine as ENG
+    from modules.envscore import build_energy_compare as B
+    from modules.board import build_energy_form_guide as _guide
+    base = {**ENG.DEFAULT_COND, "model": "测试纯电", "product": 84.0, "power": "BEV",
+            "price": 25.0, "kwh": 75, "weight": 1900, "cd": 0.25, "area": 2.5,
+            "cons": 14.0, "consSrc": "事实库", "voltage": 800, "body": "SUV", "swap": False}
+    plain = {**base, "model": "测试纯电25万", "product": 84.0}
+    swap = {**plain, "model": "测试换电纯电", "swap": True}
+    # ① 四场景：换电正向缓解不降档/不是惩罚，判定等级+全文引用实际标签和分数
+    relief_cases = [
+        ({"home_charger": "none"}, "home_charger", "无家充·换电缓解", 2.5, "适配", 2.5),
+        ({"winter_temp": "underm20"}, "winter_temp", "极寒·换电缓解", 1.5, "适配", 0.0),
+        ({"hold_years": "under3"}, "hold_years", "短持有·换电合适", 1.5, "适配", 3.0),
+        ({"long_trip_freq": "weekly", "single_trip": "over500"}, "single_trip",
+         "长途+换电缓解", 1.0, "谨慎", -2.0),
+    ]
+    for patch, field, label, gain, lv, total in relief_cases:
+        cond = {**ENG.DEFAULT_COND, **patch}
+        a = ENG.adjust(swap, cond)
+        h = next((x for x in a["hard"] if x["label"] == label), None)
+        assert h and h["pt"] == gain and h["downgrade"] is False, f"{label} 正向分值/不降档丢失: {a['hard']}"
+        assert not ENG.is_penalty_hard(h), f"{label} 正向缓解被误判为惩罚"
+        assert abs(a["total"] - total) < 1e-9, f"{label} 总分偏离: {a['total']} vs {total}"
+        scene = next(k for k, v in ENG.SWAP_LABELS.items() if v == label)
+        reason = ENG.SWAP_ADVANTAGE[scene]["reason"]
+        assert a["verdicts"][field] == (lv, f"{label}（{ENG.fmt_pt(gain, 1)}）：{reason}"), \
+            f"{label} 判定未引用实际 hard 标签/分值/理由: {a['verdicts'][field]}"
+    # ② 普通纯电同画像：仍按真正硬条件惩罚，且 H3=−4 与实际分一致（不得复现旧−8文案）
+    ah = ENG.adjust(plain, {**ENG.DEFAULT_COND, "home_charger": "none"})
+    assert ah["verdicts"]["home_charger"] == ("不建议", "无固定充电，纯电日常补能困难（硬条件H1 −15）")
+    assert ah["total"] == -15 and ah["hard"][0]["pt"] == -15 and ENG.is_penalty_hard(ah["hard"][0])
+    ac = ENG.adjust(plain, {**ENG.DEFAULT_COND, "winter_temp": "underm20"})
+    assert ac["hard"] == [] and ac["verdicts"]["winter_temp"] == (
+        "谨慎", "极寒纯电续航大幅打折，优先换电/大电池/热泵车型")
+    ash = ENG.adjust(plain, {**ENG.DEFAULT_COND, "hold_years": "under3"})
+    hs = next(h for h in ash["hard"] if "短持有" in h["label"])
+    assert hs["pt"] == -4 and hs["downgrade"] is True and ENG.is_penalty_hard(hs)
+    assert ash["verdicts"]["hold_years"] == ("不建议", "短持有纯电折旧快（硬条件H3 −4）；换电车型车电分离除外")
+    assert "H3 −8" not in ash["verdicts"]["hold_years"][1] and ash["total"] == -2.5
+    al = ENG.adjust(plain, {**ENG.DEFAULT_COND, "long_trip_freq": "weekly", "single_trip": "over500"})
+    hl = next(h for h in al["hard"] if "长途" in h["label"])
+    assert hl["pt"] == -10 and hl["downgrade"] is True and ENG.is_penalty_hard(hl)
+    assert al["verdicts"]["single_trip"][0] == "不建议" and "硬条件H4 −10" in al["verdicts"]["single_trip"][1]
+    assert al["total"] == -13
+    # ③ 综合分/档位：同一 T1 产品力，换电正向缓解不降档；普通纯电真惩罚才降档
+    for patch in ({}, {"home_charger": "none"}, {"winter_temp": "underm20"},
+                  {"hold_years": "under3"}, {"long_trip_freq": "weekly", "single_trip": "over500"}):
+        c = {**ENG.DEFAULT_COND, **patch}
+        pair = {r["model"]: r for r in ENG.analyze([plain, swap], c)}
+        assert pair[swap["model"]]["tier"] == ENG.composite_tier(pair[swap["model"]]["composite"]), \
+            f"换电正向缓解误降档 {patch}: {pair[swap['model']]}"
+        if patch and patch != {"winter_temp": "underm20"}:
+            assert any(ENG.is_penalty_hard(h) for h in pair[plain["model"]]["hard"]), f"普通纯电惩罚丢失 {patch}"
+            if patch == {"hold_years": "under3"}:
+                assert pair[plain["model"]]["tier"] == "T3" and pair[swap["model"]]["tier"] == "T1"
+            else:
+                assert pair[plain["model"]]["tier"] != "T1", f"普通纯电真实惩罚未降档 {patch}"
+    # ④ 形式统计与结论：换电3款 hard=0 bad=0 avg_adj>0；普通纯电3款 hard=3 bad=3
+    swap3 = ENG.analyze([{**swap, "model": f"换电{i}", "product": 80.0 + i} for i in range(3)],
+                        {**ENG.DEFAULT_COND, "home_charger": "none"})
+    plain3 = ENG.analyze([{**plain, "model": f"纯电{i}", "product": 80.0 + i} for i in range(3)],
+                         {**ENG.DEFAULT_COND, "home_charger": "none"})
+    sf = next(f for f in ENG.recommend_form(swap3, ENG.DEFAULT_COND) if f["power"] == "BEV")
+    pf = next(f for f in ENG.recommend_form(plain3, ENG.DEFAULT_COND) if f["power"] == "BEV")
+    assert sf["hard"] == 0 and sf["bad"] == 0 and sf["avg_adj"] > 0, f"换电形式统计误计惩罚: {sf}"
+    assert pf["hard"] == 3 and pf["bad"] == 3, f"普通纯电硬条件车/不建议统计丢失: {pf}"
+    assert "硬条件" not in ENG.form_narrative([sf], {**ENG.DEFAULT_COND, "home_charger": "none"})
+    # ⑤ 兼容回退边界：不传 hard 的换电旧调用不崩且非不建议；普通纯电按自身分支；显式 [] 不回退缓解
+    legacy = ENG.verdicts(swap, {**ENG.DEFAULT_COND, "home_charger": "none", "hold_years": "under3"})
+    assert legacy["home_charger"][0] == "适配" and legacy["hold_years"][0] == "适配"
+    assert "短持有·换电合适（+1.5）" in legacy["hold_years"][1]
+    assert ENG.verdicts(plain, {**ENG.DEFAULT_COND, "home_charger": "none"}, hard=[])["home_charger"][0] == "不建议"
+    assert ENG.verdicts(plain, {**ENG.DEFAULT_COND, "hold_years": "under3"}, hard=[])["hold_years"][0] == "不建议"
+    # ⑥ 源码锁死（含 negative_regression 探针必须依赖的第一锚点）
+    src = _read("envscore/engine.py")
+    assert "def is_penalty_hard(h):" in src, "硬条件惩罚分类函数缺失"
+    assert src.count("if any(is_penalty_hard(h) for h in r[\"hard\"]):") == 1, "analyze 降档未改用惩罚谓词"
+    assert 'a["hard"] += 1 if any(is_penalty_hard(h) for h in (r.get("hard") or [])) else 0' in src, \
+        "形式统计未只计惩罚项"
+    assert "def verdicts(car, cond, eff=None, d=None, hard=None):" in src and \
+        '"verdicts": verdicts(car, cond, eff, d, hard)' in src, "verdicts 未接收/使用实际 hard"
+    jss = _read("modules/envscore/engine.js")
+    assert "function isPenaltyHard(h)" in jss and "some(isPenaltyHard)) a.hard+=1;" in jss, \
+        "JS 镜像未只计惩罚项"
+    assert "verdicts:verdicts(car,cond,eff,d,hard)" in jss, "JS adjust 未传实际 hard 给 verdicts"
+    assert "v.hold_years=['不建议','短持有纯电折旧快（硬条件H3 '+fmtPt(h.pt)+'）；换电车型车电分离除外']" in jss, \
+        "JS 短持有判定未取实际分值"
+    assert "约1.5万km/年" in jss, "JS 超低里程阈值文案未与 Python 1.5万km 对齐"
+    bs = _read("envscore/build_energy_compare.py")
+    assert "SWAP_ADVANTAGE)" in bs and "from modules.envscore.engine import" in bs, "builder 未共享引擎 SWAP_ADVANTAGE"
+    # 反向注入级：源码返回值里篡改/删除缓解分支必须改变结果（避免只测常量）
+    assert "const hardDown=a.hard.some(isPenaltyHard);" in bs, "builder 渲染降档仍按旧 hard 非空判断"
+    assert "penHard=r.hard.filter(isPenaltyHard), reliefHard=r.hard.filter(h=>!isPenaltyHard(h))" in bs, \
+        "builder 未把惩罚与正向缓解分开标注"
+    # ⑦ 文档/生成器侧锁：硬条件惩罚车数口径 + 短持有−4 不再在活动方法文案里回潮
+    cs = _read("board/cross_energy_sections.py")
+    assert 'warn = [r for r in rows if any(ENG.is_penalty_hard(h) for h in r["hard"])]' in cs, "主榜警告清单仍含正向缓解"
+    assert "短持有纯电−4/" in cs and "只加分、不降档、不计入硬条件车" in cs, "跨能源区块方法仍写旧H3/未区分缓解"
+    gs = _read("board/build_energy_form_guide.py")
+    assert "硬条件惩罚车数" in gs and "不计入硬条件惩罚车数" in gs, "选能源版形式表口径未更新"
+    assert callable(B.build) and callable(ENG.adjust) and callable(_guide.build)
+    return ("四场景换电缓解只加分不降档/判定读实际hard全文一致/普通纯电H1−15·H3−4·H4−10仍惩罚/"
+            "形式统计与展示分离/JS源码与builder同源锚点齐全")
+
+
+def t182():
+    """BUG-182：MG07 三电 7.62/9.3 口径分裂 + 18合1/168L 规则零覆盖（v10.82.1）。"""
+    import copy
+    from modules.engine import leaderboard as L
+    from modules.engine import trim_annotate as TA
+    from modules.engine import trim_board as TB
+    from modules.engine import spec_score as SS
+    from modules.engine import rule_adjust as RA
+    from modules.engine import value_residual as VR
+    from modules.board import board_view as BV
+    cfg = json.load(open(str(paths.cat("car_midsedan_allprice.json")), encoding="utf-8"))
+    cands = json.load(open(os.path.join(HERE, "runs", "midsedan_bev_pool_202611.json"),
+                           encoding="utf-8"))["candidates"]
+    # ① 按 pipeline 顺序先跑规则增量与电耗效率，再注入评分配置分
+    #    （与真实出榜一致：8.0→rule_adjust 7.67→efficiency 7.62）
+    from modules.engine import powertrain_efficiency as PE
+    staged = copy.deepcopy(cands)
+    RA.apply_rule_adjust(staged)
+    PE.apply_efficiency(staged)
+    inj = L.with_config_scores(staged, cfg)
+    mg = next(c for c in inj if c["model"] == "MG 07 纯电")
+    assert mg["scored_trim_used"] == "纯电 610 激光雷达版", mg["scored_trim_used"]
+    td = TA.annotate_all(staged, cfg)
+    hit = next(t for t in td["MG 07 纯电"]["trims"] if t["name"] == "纯电 610 激光雷达版")
+    hi = next(t for t in td["MG 07 纯电"]["trims"] if t["name"] == "纯电 845 激光雷达版")
+    assert mg["scores"] == hit["scores"], "主榜分未取评分配置逐配置分"
+    assert 7.5 <= mg["scores"]["powertrain"] <= 7.9, mg["scores"]["powertrain"]
+    assert mg["scores"]["powertrain"] < hi["scores"]["powertrain"] - 1.0, "仍取845高配三电分"
+    assert abs(VR.scoring_price_map(cands)["MG 07 纯电"] - 12.69) < 0.005
+    rows = L.score_rows(inj, cfg)
+    mgr = next(r for r in rows if r["model"] == "MG 07 纯电")
+    assert abs(mgr["frunk_l"] - 168.0) < 1e-6 and abs(mgr["edrive_integration_n"] - 18) < 1e-6
+    assert BV.main_cell("cargo_edrive", mgr, mgr) == "168L / 18合1"
+    assert "cargo_edrive" in BV.MAIN_BOARD_COLUMNS
+    # 页面主榜同样锚评分配置，不得再用 best_total 覆盖总分
+    b2src = _read("board/board_v2.py")
+    assert "TA.resolve_score_ref" in b2src and 'r["best_total_basis"] = "scoring_ref"' in b2src
+    # ② 覆盖率闸门：当前未启用；反向注入合成全覆盖时必须启用并产出新规则项
+    gate = SS.new_rule_gate(cands)
+    assert not gate["edrive"] and not gate["frunk"], gate
+    assert gate["coverage"]["frunk"]["have"] == 7 and gate["coverage"]["edrive"]["have"] == 1
+    fake_db = {"测试车": {"trims": [{"name": "t", "frunk_l": 150, "edrive_integration_n": 18}]}}
+    fake_gate = SS.new_rule_gate([{"model": "测试车"}] * 4, fake_db)
+    assert fake_gate["edrive"] and fake_gate["frunk"], fake_gate
+    assert SS.powertrain_parts({"edrive_integration_n": 18}, new_rules=True)[-1][0] == "电控集成"
+    assert SS.space_parts({"frunk_l": 168}, new_rules=True)[-1][0] == "前备箱"
+    # ③ 闸门生效：真实池规则增量不含新项（不为单车定制加分）
+    cp = copy.deepcopy(cands)
+    rep = RA.apply_rule_adjust(cp)
+    assert "电控集成" not in str(rep.get("detail", {}).get("MG 07 纯电", {})), "闸门失效：未达标却进分"
+    assert "前备箱" not in str(rep.get("detail", {}).get("MG 07 纯电", {})), "闸门失效：未达标却进分"
+    assert rep["rule_coverage_gate"]["frunk"] is False
+    return ("MG07评分配置610版12.69/三电7.62五处同源/168L+18合1结构化披露不计分/"
+            "覆盖率闸门25%与4%不启用/全覆盖合成反向注入启用新项")
+
+
 def t167():
     """BUG-167：插补标记只做了主榜总分构成（v10.74.6）。
 
@@ -6975,7 +7157,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182]
 
 
 def run():

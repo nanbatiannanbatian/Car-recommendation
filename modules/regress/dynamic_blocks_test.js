@@ -53,7 +53,8 @@ function rowsFor(c,scale){
     const soft=a.total-hard;
     const adj=Math.max(-10,Math.min(10,soft*scale))+hard;
     let tier=X.compositeTier(car.product+adj);
-    if(a.hard.some(h=>h.downgrade))tier=tier==='T1'?'T2':(tier==='T2'?'T3':'T3');
+    // v10.82.0：与页面同口径——仅真正扣分的硬条件降档（换电正向缓解不降档）
+    if(a.hard.some(h=>h.downgrade||(h.pt||0)<0))tier=tier==='T1'?'T2':(tier==='T2'?'T3':'T3');
     return Object.assign({},car,{price:car.price!=null?car.price:car.priceLow,adjTotal:a.total,hard:a.hard,composite:car.product+adj,tier});
   });
 }

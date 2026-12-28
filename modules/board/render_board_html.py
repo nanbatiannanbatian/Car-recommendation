@@ -687,6 +687,13 @@ def render(data, summary, title, as_of):
                             if isinstance(_med, (int, float)) else "账面效率：产品力÷评分配置价")
                     _tip += "；按主榜评分配置固定计算、不随交互预览变动，跨档可比（性价比列 value 才是档内相对分）"
                     H.append(f"<td class='ref c-ppw' title=\"{e(_tip)}\">{e(val)}</td>")
+                elif k == "cargo_edrive":
+                    _eff = cand.get("edrive_efficiency_pct")
+                    _tip = ("前备箱容积 / 电驱多合一集成度（评分配置结构化事实，仅披露不计分；"
+                            "全榜覆盖率≥60% 才启用计分，避免为单车定制口径）")
+                    if isinstance(_eff, (int, float)):
+                        _tip += f"；电驱综合效率 {_eff:g}%"
+                    H.append(f"<td class='ref' title=\"{e(_tip)}\">{e(val)}</td>")
                 elif k == "cell_brand":
                     H.append(f"<td class='ref c-cell'>{e(val)}</td>")
                 elif k == "sales":

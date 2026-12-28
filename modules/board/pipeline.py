@@ -1304,8 +1304,9 @@ def main():
             summary["review"][label] = "无车过闸"
             continue
         _band = ((board.get("gates") or {}).get("price_band") or [None, None])[1]
-        # v9.7.43：判档/主表/稳健性统一用「主榜同款最高配置分」，杜绝车系基础分与
-        # 配置锚定分两套口径打架（MG07 主榜845版88.0、判档却用610版84.0→0/60）。
+        # v10.82.0 同源修复：判档/主表/稳健性统一锚定「评分配置」
+        # （resolve_score_ref，与指导价/ppw/逐配置表同一配置），不再用 best_trim
+        # 高配分覆盖主榜（曾致 MG07 价12.69万配845版三电9.3、逐配置却是610版7.62）。
         passed = L.with_config_scores(passed, cfg) if not a.no_config_anchor else passed
         parts.append(L.top_table(passed, cfg, wv, 10, band=_band)["report"])
         parts.append("")

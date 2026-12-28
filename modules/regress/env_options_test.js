@@ -25,11 +25,15 @@ const verify=`
   window.__F=FACTORS; window.__CARS=CARS; window.__adjust=adjust; window.__rangeCalc=rangeCalc;
   window.__compositeTier=compositeTier; window.__tco=tco;
   window.__recommendForm=recommendForm; window.__checkProfile=checkProfile;
+  window.__verdicts=verdicts; window.__isPenaltyHard=isPenaltyHard;
+  window.__fmtPt=fmtPt; window.__formNarrative=formNarrative;
 })();
 `;
 eval(scripts + verify);
 const ENV_FACTORS=window.__F, ENV_CARS=window.__CARS, ENV_adjust=window.__adjust, ENV_rangeCalc=window.__rangeCalc;
 const ENV_tco=window.__tco, ENV_recommendForm=window.__recommendForm, ENV_checkProfile=window.__checkProfile;
+const ENV_verdicts=window.__verdicts, ENV_isPenaltyHard=window.__isPenaltyHard;
+const ENV_fmtPt=window.__fmtPt, ENV_formNarrative=window.__formNarrative;
 const tcoFn=ENV_tco, recForm=ENV_recommendForm, chkProfile=ENV_checkProfile;
 
 const base={};
@@ -109,23 +113,25 @@ for(const [fid,f] of Object.entries(ENV_FACTORS)){
 
 // 3) 关键硬条件阈值正确（结果正确性）
 console.log('\n=== 关键硬条件/调节阈值 ===');
-function findHard(cond,label){return snapshot(cond).filter(x=>x.hardLabels.some(l=>l.includes(label)));}
-const noCharger=findHard({...base,home_charger:'none'},'无充电桩');
+// 夹具辅助函数：避免与引擎新增的 findHard(hard,keyword)（v10.82.0）同名而被 eval 覆盖
+function findHardCars(cond,label){return snapshot(cond).filter(x=>x.hardLabels.some(l=>l.includes(label)));}
+const noCharger=findHardCars({...base,home_charger:'none'},'无充电桩');
 ok('无家充→纯电触发-15硬条件', noCharger.length>0&&noCharger.every(x=>x.p==='BEV')&&
    noCharger.every(x=>x.hard===-15), noCharger.length+'款');
 // v10.53.0：单位可充电不触发无桩硬条件（此前一刀切 −15 会误杀这类用户）
 const workChg=snapshot({...base,home_charger:'work'});
 ok('单位可充电不触发无桩硬条件', workChg.filter(x=>x.p==='BEV').every(x=>x.hard===0), '');
-const plate=findHard({...base,plate_limit:'yes'},'限牌');
+const plate=findHardCars({...base,plate_limit:'yes'},'限牌');
 ok('限牌→燃油/油混触发-8硬条件', plate.length>0&&plate.every(x=>x.p==='ICE'||x.p==='HEV')&&
    plate.every(x=>x.hard===-8), plate.length+'款');
-const op=findHard({...base,operation:'yes'},'营运');
+const op=findHardCars({...base,operation:'yes'},'营运');
 ok('营运→燃油/油混触发-10硬条件', op.length>0&&op.every(x=>x.p==='ICE'||x.p==='HEV')&&
    op.every(x=>x.hard===-10), op.length+'款');
 const cold=snapshot({...base,winter_temp:'underm20'}).filter(x=>x.hardLabels.includes('极寒+低价纯电·谨慎'));
 ok('极寒→低价纯电触发-12硬条件', cold.length>0&&cold.every(x=>x.p==='BEV'&&x.price!=null&&x.price<=15&&x.hard===-12), cold.length+'款');
 const coldSwap=snapshot({...base,winter_temp:'underm20'}).filter(x=>x.hardLabels.includes('极寒·换电缓解'));
-ok('极寒+换电→正分缓解而非-12', coldSwap.every(x=>x.p==='BEV'&&x.hard>0), coldSwap.length+'款');
+if(coldSwap.length) ok('极寒+换电→正分缓解而非-12', coldSwap.every(x=>x.p==='BEV'&&x.hard>0), coldSwap.length+'款');
+else ok('极寒+换电→正分缓解而非-12（本页无换电车）', true, '0款');
 // v10.79.0 P1 修复锁死：极寒下非换电纯电不再获得「换电优势」加分
 // （≤15万仍−12硬条件；非换电且>15万或无价→零硬条件；旧代码 else 分支误给非换电中高价纯电+1.5）
 const coldBevPlain=TEST_CARS.filter(c=>c.power==='BEV'&&c.swap!==true);
@@ -136,7 +142,7 @@ ok('极寒→非换电纯电：≤15万−12/其余零硬条件（不误加换�
 }), coldBevPlain.length+'款');
 // v10.79.0 P2 复核锁死：短持有非换电纯电硬条件=−4（旧值−8，对齐2026流通协会保值率口径1.27pp与TCO残值修正）
 const shortHoldBev=TEST_CARS.filter(c=>c.power==='BEV'&&c.swap!==true);
-ok('短持有→非换电纯电−4硬条件（v10.79.0复核）', shortHoldBev.every(c=>{
+ok('短持有→非换电纯电−4硬条件（v10.79.0复核）', shortHoldBev.length>0&&shortHoldBev.every(c=>{
   const a=ENV_adjust(c,{...base,hold_years:'under3'});
   return a.hard.reduce((s,h)=>s+(h.pt||0),0)===-4 && a.hard.some(h=>h.label.includes('短持有'));
 }), shortHoldBev.length+'款');
@@ -150,6 +156,77 @@ ok('over8→纯电软分+1.0(修复项)', bevOver8.length>0&&bevOver8.every(x=>M
 const sFleet=snapshot({...base,fleet:'second'});
 ok('家庭增购→纯电软分+2.0', sFleet.filter(x=>x.p==='BEV').every(x=>Math.abs(x.soft-s0.find(a=>a.m===x.m).soft-2.0)<1e-6), '');
 ok('家庭增购→燃油软分-1.0', sFleet.filter(x=>x.p==='ICE').every(x=>Math.abs(x.soft-s0.find(a=>a.m===x.m).soft+1.0)<1e-6), '');
+
+// 3d) v10.82.0（BUG-181）：独立合成夹具锁死 JS 行为——正向换电缓解不是硬条件惩罚。
+// 不依赖真实池里恰好有换电车型（避免空数组 every 假通过，也不以 JS↔Python 等价替代语义断言）。
+console.log('\n=== 换电正向缓解 vs 硬条件惩罚（BUG-181）===');
+const probeBase={model:'夹具纯电',power:'BEV',price:25,kwh:75,weight:1900,cd:0.25,area:2.5,
+  cons:14,consSrc:'事实库',voltage:800,swap:false,body:'SUV',product:84};
+const probeSwap={...probeBase,model:'夹具换电纯电',swap:true};
+const reliefCases=[
+  [{home_charger:'none'},'home_charger','无家充·换电缓解',2.5,'适配','换电3分钟补能、接近加油，无家充痛点大幅缓解',2.5],
+  [{winter_temp:'underm20'},'winter_temp','极寒·换电缓解',1.5,'适配','换电站电池恒温15-30℃，冬季补能不挨冻、不受低温影响',0],
+  [{hold_years:'under3'},'hold_years','短持有·换电合适',1.5,'适配','车电分离、无电池衰减与残值焦虑，二手更保值',3],
+  [{long_trip_freq:'weekly',single_trip:'over500'},'single_trip','长途+换电缓解',1.0,'谨慎','高速换电站补能快（依赖站点覆盖）',-2],
+];
+for(const [patch,field,label,gain,lv,reason,total] of reliefCases){
+  const cond={...base,...patch};
+  const a=ENV_adjust(probeSwap,cond);
+  const h=a.hard.find(x=>x.label===label);
+  ok('换电缓解条目:'+label, !!h&&h.pt===gain&&h.downgrade===false&&!ENV_isPenaltyHard(h)&&
+     a.hard.filter(ENV_isPenaltyHard).length===0, JSON.stringify(h));
+  const v=a.verdicts[field]||[];
+  ok('换电判定取实际分值:'+label+'（'+ENV_fmtPt(gain,1)+'）', v[0]===lv&&v[1]===label+'（'+ENV_fmtPt(gain,1)+'）：'+reason,
+     JSON.stringify(v));
+  ok('换电场景总分:'+label, Math.abs(a.total-total)<1e-9, a.total+' vs '+total);
+}
+ok('分值格式：正号/U+2212/零', ENV_fmtPt(2.5,1)==='+2.5'&&ENV_fmtPt(-15)==='−15'&&ENV_fmtPt(0)==='0', '');
+{
+  const a=ENV_adjust(probeBase,{...base,home_charger:'none'});
+  ok('普通纯电无家充仍不建议 H1 −15', a.hard.length===1&&a.hard[0].pt===-15&&a.hard[0].downgrade&&
+     ENV_isPenaltyHard(a.hard[0])&&a.total===-15&&JSON.stringify(a.verdicts.home_charger)===
+     JSON.stringify(['不建议','无固定充电，纯电日常补能困难（硬条件H1 −15）']), JSON.stringify(a.verdicts.home_charger));
+}
+{
+  const a=ENV_adjust(probeBase,{...base,winter_temp:'underm20'});
+  ok('中高价非换电纯电极寒不冒领缓解', a.hard.length===0&&a.total===-1&&JSON.stringify(a.verdicts.winter_temp)===
+     JSON.stringify(['谨慎','极寒纯电续航大幅打折，优先换电/大电池/热泵车型']), JSON.stringify(a.verdicts.winter_temp));
+}
+{
+  const a=ENV_adjust(probeBase,{...base,hold_years:'under3'});
+  const h=a.hard.find(x=>x.label.includes('短持有'));
+  ok('普通纯电短持有仍惩罚 H3 −4（不是−8）', !!h&&h.pt===-4&&h.downgrade===true&&ENV_isPenaltyHard(h)&&
+     a.total===-2.5&&JSON.stringify(a.verdicts.hold_years)===
+     JSON.stringify(['不建议','短持有纯电折旧快（硬条件H3 −4）；换电车型车电分离除外']), JSON.stringify(a.verdicts.hold_years));
+}
+{
+  const cond={...base,long_trip_freq:'weekly',single_trip:'over500'};
+  const a=ENV_adjust(probeBase,cond);
+  const h=a.hard.find(x=>x.label.includes('长途'));
+  const rc=ENV_rangeCalc(probeBase,cond);
+  ok('普通纯电长途不足仍惩罚 H4 −10', !!h&&h.pt===-10&&h.downgrade===true&&ENV_isPenaltyHard(h)&&
+     a.total===-13&&a.verdicts.single_trip[0]==='不建议'&&a.verdicts.single_trip[1].includes('有效续航'+rc.range+'km')&&
+     a.verdicts.single_trip[1].endsWith('km < 需求600km×0.75（硬条件H4 −10）'), JSON.stringify(a.verdicts.single_trip));
+}
+{
+  const cond={...base,home_charger:'none'};
+  const v=ENV_verdicts(probeSwap,cond);
+  ok('直接调用未传hard：换电兼容回退', v.home_charger[0]==='适配'&&v.home_charger[1]==='无家充·换电缓解（+2.5）：换电3分钟补能、接近加油，无家充痛点大幅缓解', JSON.stringify(v.home_charger));
+  const vp=ENV_verdicts(probeBase,cond,undefined,undefined,[]);
+  ok('显式hard=[]不回退缓解/普通纯电仍不建议', vp.home_charger[0]==='不建议'&&vp.home_charger[1].includes('硬条件H1 −15'), JSON.stringify(vp.home_charger));
+  const vh=ENV_verdicts(probeBase,{...base,hold_years:'under3'},undefined,undefined,[]);
+  ok('显式hard=[]普通纯电短持有 H3 −4', vh.hold_years[0]==='不建议'&&vh.hold_years[1].includes('硬条件H3 −4')&&!vh.hold_years[1].includes('换电合适'), JSON.stringify(vh.hold_years));
+}
+{
+  const c0={...base,home_charger:'none'};
+  const mk=(swap,prefix)=>[0,1,2].map(i=>{const a=ENV_adjust({...probeBase,swap,model:prefix+i},c0);
+    return {model:prefix+i,power:'BEV',composite:probeBase.product+a.total,adj:a.total,hard:a.hard,verdicts:a.verdicts};});
+  const sf=ENV_recommendForm(mk(true,'换电'),c0).find(f=>f.power==='BEV');
+  const pf=ENV_recommendForm(mk(false,'普通'),c0).find(f=>f.power==='BEV');
+  ok('形式统计：3款换电硬条件惩罚车=0/不建议=0/正调节', !!sf&&sf.hard===0&&sf.bad===0&&sf.avg_adj>0, JSON.stringify(sf));
+  ok('形式统计：3款普通纯电仍计硬条件=3/不建议=3', !!pf&&pf.hard===3&&pf.bad===3, JSON.stringify(pf));
+  ok('形式结论：换电缓解不误报硬条件冲突', !!sf&&!ENV_formNarrative([sf],c0).includes('硬条件'), sf?ENV_formNarrative([sf],c0):'');
+}
 
 // 3c) 形式聚合结论 + 画像自检（回答「我这种条件适合哪种能源」）
 const rowsLike=TEST_CARS.map(c=>{const a=ENV_adjust(c,base);return {model:c.model,power:c.power,
@@ -178,6 +255,5 @@ combos.forEach((c,i)=>{
 
 if(fail.length){console.error('\n失败 '+fail.length+' 项:');fail.forEach(f=>console.error('  '+f));process.exit(1);}
 console.log('\nenv_options_test: '+pass+'/'+(pass+fail)+' 通过（11项×每选项全生效，结果无异常）');
-
 
 

@@ -90,7 +90,7 @@ def _spec_of(c: dict, trims_db: dict) -> dict:
     return TB.spec_from_trim(ref, base_spec)
 
 
-def rule_parts(cands: list[dict], dim: str) -> dict:
+def rule_parts(cands: list[dict], dim: str, new_rules: bool = False) -> dict:
     """{model: [(项名, 分值, 展示文本)]}——规则项分解（缺项不出现在列表里）。"""
     from modules.engine import spec_score as SS
     from modules.engine import trim_board as TB
@@ -102,15 +102,17 @@ def rule_parts(cands: list[dict], dim: str) -> dict:
     trims_db = TB.load_trims()
     out: dict[str, list] = {}
     for c in cands:
-        out[c.get("model")] = fn(_spec_of(c, trims_db))
+        spec = _spec_of(c, trims_db)
+        out[c.get("model")] = (fn(spec, new_rules=new_rules)
+                               if dim in ("powertrain", "space") else fn(spec))
     return out
 
 
-def _powertrain_groups(c: dict, trims_db: dict) -> dict:
+def _powertrain_groups(c: dict, trims_db: dict, new_rules: bool = False) -> dict:
     """三电规则项的子维度分组披露：电池 / 电机 / 电控。"""
     from modules.engine import spec_score as SS
     try:
-        g = SS.powertrain_group_parts(_spec_of(c, trims_db))
+        g = SS.powertrain_group_parts(_spec_of(c, trims_db), new_rules=new_rules)
     except Exception:
         return {}
     out = {}
@@ -136,9 +138,12 @@ def apply_rule_adjust(cands: list[dict], dims=DIMS, alpha=ALPHA, cap=CAP,
       跳过本池中位统计，子榜与全价位榜共用同一逐项基准 → 同车同分。
     """
     fixed_medians = fixed_medians or {}
-    summary: dict[str, dict] = {}
+    from modules.engine import spec_score as _SS
+    gate = _SS.new_rule_gate(cands)
+    gate_key = {"powertrain": "edrive", "space": "frunk"}
+    summary: dict[str, dict] = {"rule_coverage_gate": gate}
     for dim in dims:
-        parts = rule_parts(cands, dim)
+        parts = rule_parts(cands, dim, new_rules=bool(gate.get(gate_key.get(dim, ""))))
         if not parts:
             continue
         item_names = sorted({n for ps in parts.values() for n, _v, _t in ps})
@@ -188,7 +193,8 @@ def apply_rule_adjust(cands: list[dict], dims=DIMS, alpha=ALPHA, cap=CAP,
             # 这辆车是电池好还是补能快，而不是只看到一个笼统的「三电 8.5」。
             if dim == "powertrain":
                 from modules.engine import trim_board as _TB
-                groups = _powertrain_groups(c, _TB.load_trims())
+                groups = _powertrain_groups(c, _TB.load_trims(),
+                                            new_rules=bool(gate.get("edrive")))
                 if groups:
                     c["rule_adjust"][dim]["groups"] = groups
             touched.append(m)

@@ -87,6 +87,12 @@ v10.79.0（2026-11-30，环境分引擎三项审计修复，用户拍板）：
   纯电驻车空调约 1-1.5kWh/h；增购用户占新能源购买 28.1%、两车及以上家庭 31.3%
   （J.D. Power 2025）；≥35℃ 暴晒纯电空调+电池散热电耗 +10~15%。
 
+v10.82.0（BUG-181，换电正向缓解与硬条件惩罚分流）：
+  原 analyze/recommend_form 把 hard 中正向换电缓解也当硬条件降档、计车数；verdicts
+  自己另写静态分值且 H3 仍旧 −8，页面将缓解红标。现 is_penalty_hard 统一判定
+  （downgrade 或 pt<0），仅惩罚降档/计数；verdicts 接收实际 hard 并引用其标签/分值；
+  H3 实际 −4；builder 的 SWAP_ADVANTAGE 从本模块 import，单一事实源。
+
 纪律：本模块零 IO、零网络、纯函数；依赖仅 standard library。
 """
 from __future__ import annotations
@@ -1348,8 +1354,78 @@ def selftest():
                            "long_trip_freq": "weekly", "single_trip": "over500"})
     assert any(w["level"] == "warn" and "无解" in w["text"] for w in warns), "纯电无解组合未诊断"
     assert check_profile(DEFAULT_COND) == [], "默认画像不应有冲突提示"
+    # ⑲ v10.82.0（BUG-181）：换电正向缓解不是硬条件惩罚——判定、降档、形式统计读实际 hard
+    probe = {**bev, "model": "测试纯电25万", "price": 25.0, "product": 84.0, "swap": False}
+    probe_swap = {**probe, "model": "测试换电纯电", "swap": True}
+    relief_scenes = [
+        ({"home_charger": "none"}, "home_charger", "无家充·换电缓解", 2.5, "适配"),
+        ({"winter_temp": "underm20"}, "winter_temp", "极寒·换电缓解", 1.5, "适配"),
+        ({"hold_years": "under3"}, "hold_years", "短持有·换电合适", 1.5, "适配"),
+        ({"long_trip_freq": "weekly", "single_trip": "over500"}, "single_trip", "长途+换电缓解", 1.0, "谨慎"),
+    ]
+    for patch, field, label, gain, level in relief_scenes:
+        c = {**DEFAULT_COND, **patch}
+        ar = adjust(probe_swap, c)
+        h = next((x for x in ar["hard"] if x["label"] == label), None)
+        assert h and h["pt"] == gain and h["downgrade"] is False, f"{label} 正向分值/非降档丢失"
+        assert not is_penalty_hard(h), f"{label} 正向缓解被当成惩罚"
+        lv, reason = ar["verdicts"][field]
+        assert lv == level, f"{label} 判定应为{level}，实得{lv}"
+        assert reason == f"{label}（{fmt_pt(gain, 1)}）：{SWAP_ADVANTAGE[next(k for k,v in SWAP_LABELS.items() if v == label)]['reason']}", \
+            f"{label} 判定未引用实际 hard 标签/分值/理由: {reason}"
+    # 普通纯电同画像：无家充−15；中高价极寒不冒领换电缓解；短持有−4（不是旧−8）；长途不足−10
+    ah = adjust(probe, {**DEFAULT_COND, "home_charger": "none"})
+    assert ah["verdicts"]["home_charger"] == ("不建议", "无固定充电，纯电日常补能困难（硬条件H1 −15）")
+    ac = adjust(probe, {**DEFAULT_COND, "winter_temp": "underm20"})
+    assert ac["hard"] == [] and ac["verdicts"]["winter_temp"] == (
+        "谨慎", "极寒纯电续航大幅打折，优先换电/大电池/热泵车型"), "中高价非换电纯电不得误获换电缓解"
+    ashort = adjust(probe, {**DEFAULT_COND, "hold_years": "under3"})
+    hshort = next(h for h in ashort["hard"] if "短持有" in h["label"])
+    assert hshort["pt"] == -4 and hshort["downgrade"] is True and is_penalty_hard(hshort)
+    assert ashort["verdicts"]["hold_years"] == ("不建议", "短持有纯电折旧快（硬条件H3 −4）；换电车型车电分离除外")
+    assert "H3 −8" not in ashort["verdicts"]["hold_years"][1]
+    along = adjust(probe, {**DEFAULT_COND, "long_trip_freq": "weekly", "single_trip": "over500"})
+    hl = next(h for h in along["hard"] if "长途" in h["label"])
+    assert hl["pt"] == -10 and hl["downgrade"] and along["verdicts"]["single_trip"][0] == "不建议"
+    assert "硬条件H4 −10" in along["verdicts"]["single_trip"][1]
+    # 旧调用不传 hard：换电兼容回退仍不降级；非换电按自己价格/物理分支；显式 hard=[] 不冒领缓解
+    legacy = verdicts(probe_swap, {**DEFAULT_COND, "home_charger": "none", "hold_years": "under3"})
+    assert legacy["home_charger"] == ("适配", "无家充·换电缓解（+2.5）：换电3分钟补能、接近加油，无家充痛点大幅缓解")
+    assert legacy["hold_years"][0] == "适配" and "短持有·换电合适（+1.5）" in legacy["hold_years"][1]
+    legacy = verdicts(probe_swap, {**DEFAULT_COND, "hold_years": "under3"})
+    assert legacy["hold_years"][0] == "适配" and "短持有·换电合适（+1.5）" in legacy["hold_years"][1]
+    assert verdicts(probe, {**DEFAULT_COND, "hold_years": "under3"})["hold_years"][1].endswith("硬条件H3 −4）；换电车型车电分离除外")
+    assert verdicts(probe, {**DEFAULT_COND, "home_charger": "none"}, hard=[])["home_charger"][0] == "不建议"
+    assert verdicts(probe, {**DEFAULT_COND, "hold_years": "under3"}, hard=[])["hold_years"][1].endswith("硬条件H3 −4）；换电车型车电分离除外")
+    # 综合分：正向缓解不得误降档；真正的惩罚仍降档
+    tiered = {r["model"]: r for r in analyze([probe, probe_swap], DEFAULT_COND)}
+    assert composite_tier(tiered[probe["model"]]["composite"]) == "T1"
+    assert tiered[probe_swap["model"]]["tier"] == "T1" and tiered[probe["model"]]["tier"] == "T1", \
+        "正向缓解误将 T1 降档"
+    for patch in ({}, {"home_charger": "none"}, {"hold_years": "under3"}):
+        c = {**DEFAULT_COND, **patch}
+        pair = {r["model"]: r for r in analyze([probe, probe_swap], c)}
+        assert pair[probe_swap["model"]]["tier"] == composite_tier(pair[probe_swap["model"]]["composite"]), \
+            f"换电正向缓解画像 {patch} 不应降档"
+        if patch:
+            assert pair[probe["model"]]["tier"] != "T1", f"普通纯电真实惩罚 {patch} 必须降档"
+    # 短持有：普通纯电综合分仍 T2，惩罚后再降一档至 T3（换电版保持 T1）
+    pair_short = {r["model"]: r for r in analyze([probe, probe_swap], {**DEFAULT_COND, "hold_years": "under3"})}
+    assert composite_tier(pair_short[probe["model"]]["composite"]) == "T2" and pair_short[probe["model"]]["tier"] == "T3"
+    assert pair_short[probe_swap["model"]]["tier"] == "T1"
+    # 形式统计：3 台换电只加分，硬条件惩罚车/不建议均为 0；普通纯电仍计惩罚与不建议
+    swap3 = analyze([{**probe_swap, "model": f"测试换电{i}", "product": 80.0 + i} for i in range(3)],
+                    {**DEFAULT_COND, "home_charger": "none"})
+    plain3 = analyze([{**probe, "model": f"测试纯电{i}", "product": 80.0 + i} for i in range(3)],
+                     {**DEFAULT_COND, "home_charger": "none"})
+    sf = next(f for f in recommend_form(swap3, DEFAULT_COND) if f["power"] == "BEV")
+    pf = next(f for f in recommend_form(plain3, DEFAULT_COND) if f["power"] == "BEV")
+    assert sf["hard"] == 0 and sf["bad"] == 0 and sf["avg_adj"] > 0, f"换电形式统计误计惩罚: {sf}"
+    assert pf["hard"] == 3 and pf["bad"] == 3, f"普通纯电硬条件车/不建议统计丢失: {pf}"
+    assert "硬条件" not in form_narrative([sf], {**DEFAULT_COND, "home_charger": "none"}), \
+        "换电正向缓解不得在形式结论里报硬条件冲突"
     print(f"[envscore engine selftest] PASS · 11因素/硬条件H1-H7/纯电优先/形式结论/画像自检/"
-          f"TCO盈亏平衡{be}km/年")
+          f"换电缓解判定/TCO盈亏平衡{be}km/年")
 
 
 if __name__ == "__main__":
