@@ -205,6 +205,7 @@ CASES = [
     ("BUG-182", "MG07三电7.62/9.3口径分裂+18合1电控与168L前备箱规则零覆盖:with_config_scores/board_v2用best_trim(845版14.99万·9.3)覆盖主榜而指导价/ppw/逐配置锚610版12.69万·7.62→统一走resolve_score_ref评分配置五处同源;新增frunk_l/edrive_integration_n结构化字段与规则项+覆盖率闸门≥60%(当前8/28与2/28仅披露不计分),避免为单车定制加分", "v10.82.1"),
     ("BUG-183", "三电仅电池主导、电机转速与电控集成零覆盖:峰值扭矩在trims库有14/28却未映射进spec,最大转速/额定功率/电驱效率/SiC/主动散热全池0覆盖→spec_from_trim全量透传+powertrain_rules分字段阈值与闸门(各≥60%才启用)+电机/电控组±0.5增量预算;全榜补采后扭矩28/28启用、其余未达标仅披露;报告与HTML同源展示三电三组与峰值扭矩", "v10.83.0"),
     ("BUG-184", "三电三组名义权重仅作披露不改变总分+有快充时高压平台标0分「不计分」却仍进逐项中位锚致15款集体误扣-0.2:rule_parts按文案过滤不计分占位项+三组按55/20/25逐车归一化加权融合进三电规则增量(缺组不扣分不稀释)+报告/HTML/SKILL口径同源", "v10.84.0"),
+    ("BUG-185", "MG07评分配置锚610激光雷达版12.69(83.6分)系统性低估逐配置最高分845激光雷达版14.99(87.2分/宁德91kWh/800V):score_trim_overrides唯一可写裁决源显式切换+候选池/配置库/权威种子/事实库/报告HTML五处同源", "v10.85.0"),
 ]
 
 
@@ -1064,7 +1065,8 @@ def t051():
     assert "--no-config-anchor" in src_pipeline, "缺回退开关"
     assert "resolve_score_ref" in src_lb, "判档配置分未走评分配置唯一解析入口"
     cfg = json.load(open(str(paths.cat("car_midsedan_allprice.json")), encoding="utf-8"))
-    cands = json.load(open(os.path.join(HERE,"runs","midsedan_bev_1218_202610","candidates_allprice.json"), encoding="utf-8"))["candidates"]
+    cands = json.load(open(os.path.join(HERE, "runs", "midsedan_bev_pool_202611.json"),
+                           encoding="utf-8"))["candidates"]
     injected = L.with_config_scores(cands, cfg)
     td = TA.annotate_all(cands, cfg)
     db = TB.load_trims()
@@ -1078,15 +1080,19 @@ def t051():
         assert ref is not None, f"{m}评分配置解析失败"
         assert c.get("score_basis") == "annotated_trim", f"{m}判档未用配置分"
         hit = next(t for t in td[m]["trims"] if t.get("name") == ref.get("name"))
+        # 判档与评分配置逐配置必须同分（同一把 cfg 权重尺，不混用旧 TA.W）
+        assert c["scores"] == hit["scores"], f"{m}判档分与评分配置逐配置分不同源"
         tot = sum(c["scores"][k]*W[k] for k in W)/sum(W.values())*10
-        assert abs(round(tot,1) - round(float(hit["total"]),1)) <= 0.1, \
-            f"{m}判档分{tot:.1f}≠评分配置分{hit['total']}"
+        ref_tot = sum(hit["scores"][k]*W[k] for k in W)/sum(W.values())*10
+        assert abs(round(tot, 1) - round(ref_tot, 1)) <= 0.1, \
+            f"{m}判档分{tot:.1f}≠评分配置分{ref_tot:.1f}"
         assert c.get("scored_trim_used") == ref.get("name"), f"{m}配置名未同步到评分配置"
         assert abs(float(pm[m]) - float(raw["trim"]["price"])) < 0.005, f"{m}ppw分母未对齐评分配置价"
-    # 反向注入：MG07 主榜不得再取 best_trim(845版) 分数冒充当下的 610 版
-    assert td["MG 07 纯电"]["best_trim"] != by["MG 07 纯电"]["scored_trim_used"], \
-        "MG07 主榜仍被 best_trim 高配覆盖"
-    return "判档分=评分配置分=指导价/ppw/逐配置同源（不再用best_trim高配覆盖主榜）"
+    # 正向：v10.85.0 经 score_trim_overrides 显式裁决后，MG07 评分配置主动锚到逐配置最高分
+    # （845激光雷达版），此时 best_trim 与主榜必须是同一配置且五处同源，不得再分裂。
+    assert td["MG 07 纯电"]["best_trim"] == by["MG 07 纯电"]["scored_trim_used"], \
+        "MG07 显式裁决后主榜与逐配置最高分仍分裂"
+    return "判档分=评分配置分=指导价/ppw/逐配置同源（显式裁决取最高分配置时亦五处同源）"
 
 
 def t052():
@@ -6481,14 +6487,13 @@ def t182():
     PE.apply_efficiency(staged)
     inj = L.with_config_scores(staged, cfg)
     mg = next(c for c in inj if c["model"] == "MG 07 纯电")
-    assert mg["scored_trim_used"] == "纯电 610 激光雷达版", mg["scored_trim_used"]
+    assert mg["scored_trim_used"] == "纯电 845 激光雷达版", mg["scored_trim_used"]
     td = TA.annotate_all(staged, cfg)
-    hit = next(t for t in td["MG 07 纯电"]["trims"] if t["name"] == "纯电 610 激光雷达版")
-    hi = next(t for t in td["MG 07 纯电"]["trims"] if t["name"] == "纯电 845 激光雷达版")
+    hit = next(t for t in td["MG 07 纯电"]["trims"] if t["name"] == "纯电 845 激光雷达版")
     assert mg["scores"] == hit["scores"], "主榜分未取评分配置逐配置分"
-    assert 7.5 <= mg["scores"]["powertrain"] <= 7.9, mg["scores"]["powertrain"]
-    assert mg["scores"]["powertrain"] < hi["scores"]["powertrain"] - 1.0, "仍取845高配三电分"
-    assert abs(VR.scoring_price_map(cands)["MG 07 纯电"] - 12.69) < 0.005
+    assert 8.5 <= mg["scores"]["powertrain"] <= 9.6, mg["scores"]["powertrain"]
+    assert mg["scores"]["powertrain"] == hit["scores"]["powertrain"], "主榜三电未与最高分配置同源"
+    assert abs(VR.scoring_price_map(cands)["MG 07 纯电"] - 14.99) < 0.005
     rows = L.score_rows(inj, cfg)
     mgr = next(r for r in rows if r["model"] == "MG 07 纯电")
     assert abs(mgr["frunk_l"] - 168.0) < 1e-6 and abs(mgr["edrive_integration_n"] - 18) < 1e-6
@@ -6513,8 +6518,8 @@ def t182():
     assert "电控集成" not in str(rep.get("detail", {}).get("MG 07 纯电", {})), "闸门失效：未达标却进分"
     assert "前备箱" not in str(rep.get("detail", {}).get("MG 07 纯电", {})), "闸门失效：未达标却进分"
     assert rep["rule_coverage_gate"]["frunk"] is False
-    return ("MG07评分配置610版12.69/三电7.62五处同源/168L+18合1结构化披露不计分/"
-            "覆盖率闸门28.6%与7.1%不启用/全覆盖合成反向注入启用新项")
+    return ("MG07评分配置845激光雷达版14.99(逐配置最高分)/三电9.31五处同源/"
+            "168L+18合1结构化披露不计分/覆盖率闸门不启用/全覆盖合成反向注入启用新项")
 
 
 def t183():
@@ -6591,7 +6596,7 @@ def t183():
     # ⑤ 反向注入：覆盖率为 0 时闸门必须关闭（不因单车补采加分）
     zero_db = {"X": {"trims": [{"name": "t", "max_torque_nm": None}]}}
     assert SS.new_rule_gate([{"model": "X"}], zero_db)["max_torque"] is False
-    # ⑥ 三电事实表与评分配置同源（不再取 best_trim 845 版）
+    # ⑥ 三电事实表与评分配置同源（v10.85.0 裁决后为 845 激光雷达版 350N·m）
     staged = copy.deepcopy(cands)
     RA.apply_rule_adjust(staged)
     from modules.engine import powertrain_efficiency as PE
@@ -6599,8 +6604,8 @@ def t183():
     inj = LB.with_config_scores(staged, cfg)
     td = TA.annotate_all(staged, cfg)
     ef = BV.energy_facts(BV.main_board(inj, cfg), td, {})
-    assert ef["MG 07 纯电"]["trim"] == "纯电 610 激光雷达版", ef["MG 07 纯电"]["trim"]
-    assert abs(ef["MG 07 纯电"]["max_torque_nm"] - 300.0) < 1e-6
+    assert ef["MG 07 纯电"]["trim"] == "纯电 845 激光雷达版", ef["MG 07 纯电"]["trim"]
+    assert abs(ef["MG 07 纯电"]["max_torque_nm"] - 350.0) < 1e-6
     return ("分字段闸门扭矩28/28启用其余未达标仅披露/电机电控组±0.5预算/"
             "报告与HTML同源三电三组+峰值扭矩/反向注入零覆盖自动关闭/事实表锚评分配置")
 
@@ -6689,6 +6694,73 @@ def t184():
     assert "55/20/25" in skill and "不进中位锚" in skill
     return ("不计分占位项不进中位锚(15款误扣-0.2根除)/三组55/20/25逐车归一化加权入分/"
             "缺组不扣分不稀释/报告HTML SKILL口径同源/反向探针检出")
+
+
+def t185():
+    """BUG-185：MG07 评分配置锚 610 低配(12.69)致逐配置最高分 845 激光雷达版被系统性低估（v10.85.0）。"""
+    import copy
+    from modules.engine import leaderboard as L
+    from modules.engine import trim_annotate as TA
+    from modules.engine import trim_board as TB
+    from modules.engine import value_residual as VR
+    from modules.board import board_v2 as BV
+    from modules.contracts import vehicle_facts_seed as VFS
+    cfg = json.load(open(str(paths.cat("car_midsedan_allprice.json")), encoding="utf-8"))
+    cands = json.load(open(os.path.join(HERE, "runs", "midsedan_bev_pool_202611.json"),
+                           encoding="utf-8"))["candidates"]
+    db = TB.load_trims()
+    # ① 唯一可写裁决源：score_trim_overrides.json 显式登记 from/to + URL/原文依据
+    ov = json.load(open(str(paths.cat("score_trim_overrides.json")), encoding="utf-8"))
+    rec = next((x for x in ov.get("overrides", []) if x.get("model") == "MG 07 纯电"), None)
+    assert rec, "评分配置裁决源缺 MG07 记录"
+    assert rec["from_trim_name"] == "610 激光雷达版" and abs(rec["from_price"] - 12.69) < 0.005
+    assert rec["to_trim_name"] == "845 激光雷达版" and abs(rec["to_price"] - 14.99) < 0.005
+    assert rec.get("evidence") and all(e.get("url") and e.get("quote") for e in rec["evidence"])
+    # ② 候选池与人工配置库同步
+    mg = next(c for c in cands if c["model"] == "MG 07 纯电")
+    assert mg["trim"] == {"name": "845 激光雷达版", "price": 14.99}, mg["trim"]
+    e = next(x for x in json.load(open(str(paths.cat("trims_manual.json")),
+                                       encoding="utf-8"))["entries"]
+             if x["model"] == "MG 07 纯电")
+    assert e["scored_trim"] == e["scored_trim_ref"] == "纯电 845 激光雷达版"
+    # ③ 评分配置确为逐配置总分最高（845 激光雷达版），且五处同源
+    td = TA.annotate_all(cands, cfg)
+    ann = td["MG 07 纯电"]
+    assert ann["best_trim"] == "纯电 845 激光雷达版", ann["best_trim"]
+    hi = next(t for t in ann["trims"] if t["name"] == "纯电 845 激光雷达版")
+    lo = next(t for t in ann["trims"] if t["name"] == "纯电 610 激光雷达版")
+    assert hi["total"] >= lo["total"] + 2.5, (hi["total"], lo["total"])
+    ref, basis = TA.resolve_score_ref(mg, db.get("MG 07 纯电") or {})
+    assert ref and ref["name"] == "纯电 845 激光雷达版" and "14.99" in basis, basis
+    assert abs(VR.scoring_price_map(cands)["MG 07 纯电"] - 14.99) < 0.005
+    inj = L.with_config_scores(copy.deepcopy(cands), cfg)
+    row = next(c for c in inj if c["model"] == "MG 07 纯电")
+    assert row["scored_trim_used"] == "纯电 845 激光雷达版" and row["scores"] == hi["scores"]
+    ef = BV.energy_facts(BV.main_board(inj, cfg), td, {})["MG 07 纯电"]
+    assert ef["trim"] == "纯电 845 激光雷达版" and abs(ef["max_torque_nm"] - 350.0) < 1e-6
+    assert abs(ef["max_power_kw"] - 235.0) < 1e-6 and abs(ef["kwh"] - 91.0) < 1e-6
+    # ④ 权威事实种子与事实库同源（不再把 845 版判成清陶 67kWh）
+    seed = next(x for x in VFS.CELL_SEED if x[0] == "MG 07 纯电")
+    fl = json.load(open(str(paths.cat("fact_library.json")), encoding="utf-8"))["MG 07 纯电"]
+    assert seed[2] == "845 激光雷达版" and abs(seed[3] - 14.99) < 0.005
+    assert seed[4] == 91.0 and seed[5] == "宁德时代"
+    assert fl["scored_trim"] == "845 激光雷达版" and fl["cell_brand"] == "宁德时代"
+    # ⑤ 报告与页面同源，且 MG07 不再出现在「评分配置口径冲突」中
+    rep = open(os.path.join(HERE, "runs", "midsedan_bev_202612_final", "report.md"),
+               encoding="utf-8").read()
+    html = open(os.path.join(HERE, "runs", "midsedan_bev_202612_final", "榜单.html"),
+                encoding="utf-8").read()
+    assert "| 9 | **MG 07 纯电** | 845 激光雷达版" in rep or "845 激光雷达版 <sup>配</sup> | 14.99" in rep
+    assert "845 激光雷达版" in html and "14.99" in html
+    i = rep.find("评分配置口径冲突")
+    assert i < 0 or "MG 07 纯电" not in rep[i:i + 180], "MG07 仍报评分配置口径冲突"
+    # ⑥ 反向注入：配置驱动而非代码写死车型名，改回旧锚应解析回旧配置
+    old, _ = TA.resolve_score_ref({"model": "MG 07 纯电",
+                                   "trim": {"name": "610 激光雷达版", "price": 12.69}},
+                                  db.get("MG 07 纯电") or {})
+    assert old and old["name"] == "纯电 610 激光雷达版"
+    return ("MG07评分配置显式裁决为逐配置最高分845激光雷达版14.99/五处同源/"
+            "权威种子与事实库同源/口径冲突名单移除/反向注入配置驱动")
 
 
 def t167():
@@ -7334,7 +7406,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185]
 
 
 def run():
