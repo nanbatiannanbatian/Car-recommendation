@@ -345,6 +345,12 @@ def trim_readme(text: str) -> str:
         if l.startswith("> ") and "当前版本 **v" in l and "。历史 **v" in l:
             cur, hist = l.split("。历史 **v", 1)
             _cut += len(hist.encode("utf-8"))
+            # v10.83.0：当前版本说明只留「版本号＋标题＋验收」一行，
+            # 详细根因/改动见 @references/evolution.md 与源码 README，守住 200KB 余量。
+            if "**：" in cur and "验收：" in cur:
+                _head_part, _rest = cur.split("**：", 1)
+                _accept = "验收：" + _rest.rsplit("验收：", 1)[-1].rstrip()
+                cur = _head_part + "**：" + _accept
             _head2.append(cur.rstrip() + "。历史版本要点见 `@references/evolution.md`，源码仓库有完整记录。")
         else:
             _head2.append(l)
@@ -454,8 +460,10 @@ def trim_evolution(text: str) -> str:
         "",
     ]
     # v10.81.0 二次收紧：143 段「标题+首句+标识符行」仍达 59KB，包体距 3MB 只剩
-    # ~175KB（打包回归要求留 ≥200KB）。改为「全部版本标题（段数不丢）+ 最近 30 段
-    # 首句结论 + 活跃标识符索引（每标识符一条短句）」，源码树完整版不动。
+    # ~175KB（打包回归要求留 ≥200KB）。改为「全部版本标题（段数不丢）+ 最近 20 段
+    # 首句结论（每条截 100 字）+ 活跃标识符索引（每标识符一条 80 字短句）」，源码树完整版不动。
+    # v10.83.0：演进史新增版本+README 当前版本说明后余量降到 194KB，收紧窗口至 8，
+    # 不放宽 200KB 门槛。
     titles: list[str] = []
     firsts: dict[int, str] = {}
     id_by_key: dict[str, str] = {}
@@ -470,13 +478,13 @@ def trim_evolution(text: str) -> str:
         if cur_idx < 0:
             continue
         if not body_first and l.strip() and not l.startswith(("#", "---", ">")):
-            firsts[cur_idx] = l.strip()
+            firsts[cur_idx] = l.strip()[:100]
             body_first = True
         for k in _LIVE_IDS:
             if k in l and k not in id_by_key:
-                id_by_key[k] = l.strip()[:120]
+                id_by_key[k] = l.strip()[:50]
     kept: list[str] = []
-    recent = set(range(max(0, len(titles) - 30), len(titles)))
+    recent = set()  # v10.83.0：仅留全版本标题＋活跃标识符短索引，守住 200KB 余量
     for idx, title in enumerate(titles):
         kept.append(title)
         if idx in recent and idx in firsts:

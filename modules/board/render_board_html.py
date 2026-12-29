@@ -1130,7 +1130,8 @@ document.addEventListener('change',function(ev){
         H.append("<table><thead><tr><th style='text-align:left'>车型</th>"
                  "<th style='text-align:left'>评分配置</th><th>电量</th><th>高压平台</th>"
                  "<th style='text-align:left'>快充</th><th>最大充电功率</th><th>官方电耗</th>"
-                 "<th style='text-align:left'>电芯</th><th>换电</th><th>CLTC</th><th>峰值功率</th>"
+                 "<th style='text-align:left'>电芯</th><th>换电</th><th>CLTC</th>"
+                 "<th>峰值功率</th><th>峰值扭矩</th>"
                  "<th>电池</th><th>电机</th><th>电控</th></tr></thead><tbody>")
         for r in rows:
             f = ef.get(r.get("model")) or {}
@@ -1161,19 +1162,32 @@ document.addEventListener('change',function(ev){
                      f"<td>{e(str(f.get('swap') or '—'))}</td>"
                      f"<td>{_num_unit(f.get('cltc_km'), ' km')}</td>"
                      f"<td>{_num_unit(f.get('max_power_kw'), ' kW')}</td>"
+                     f"<td>{_num_unit(f.get('max_torque_nm'), ' N·m')}</td>"
                      f"<td title=\'{_title}\'>{_groups_txt['电池']}</td>"
                      f"<td title=\'{_title}\'>{_groups_txt['电机']}</td>"
                      f"<td title=\'{_title}\'>{_groups_txt['电控']}</td></tr>")
         H.append("</tbody></table>")
+        _gate = (((summary or {}).get("rule_adjust") or {}).get("summary") or {}).get("rule_coverage_gate") or {}
+        _cov = _gate.get("coverage") or {}
+        _pt_keys = ("max_torque", "max_rpm", "rated_power", "edrive_eff",
+                    "sic_inverter", "active_cooling", "edrive")
+        _on = [k for k in _pt_keys if (_cov.get(k) or {}).get("enabled")]
+        _off = [f"{k} {(_cov.get(k) or {}).get('have', 0)}/{(_cov.get(k) or {}).get('n', 0)}"
+                for k in _pt_keys if not (_cov.get(k) or {}).get("enabled") and _cov.get(k)]
+        _gate_txt = (f"分字段覆盖率闸门（各自 ≥60% 才启用计分）：已启用 <b>{'、'.join(_on) or '无'}</b>；"
+                     f"未达标仅披露不计分：{'、'.join(_off) or '无'}。")
         H.append("<div class='rule'>三电按业内「<b>电池 / 电机 / 电控</b>」三分展示："
-                 "<b>电池</b>=电芯+容量+续航+热管理+快充时间；<b>电机</b>=峰值功率（硬件规格参考，"
-                 "按榜内中位相对化、粗分档避免 10kW 噪音）；<b>电控</b>=高压平台（补能架构）。"
+                 "<b>电池</b>=电芯+容量+续航+热管理+快充时间；<b>电机</b>=峰值功率+峰值扭矩"
+                 "（硬件规格参考，按榜内中位相对化、只奖高规格不罚够用）；"
+                 "<b>电控</b>=高压平台+电驱效率/SiC/集成度（达标项）。"
                  "<b>快充归电池</b>：快充倍率的瓶颈是电芯材料体系×热管理（均为电池本体属性），"
-                 "800V 高压平台只是使能条件，避免把慢充车的电池列抬高。三列是三电规则项的分组求和，<b>只用于披露、不改三电总分算法</b>。"
-                 "<b>口径边界</b>：业内更看重的额定功率/效率MAP/最高转速（电机）与 SiC/MCU 效率/"
-                 "BMS（电控）本池结构化覆盖 0/20，未进分；电耗效率修正（车重残差）与续航达成率修正"
-                 "属「电控+整车系统效率」，作为独立模块计入三电总分，不在上述规则分组内。"
-                 "峰值功率只维持约 10s、水分较大，故只作规格参考而非主导项。悬停可看逐项依据。")
+                 "800V 高压平台只是使能条件，避免把慢充车的电池列抬高。三列是三电规则项的分组求和，"
+                 "电机/电控组增量受 ±0.5 组内预算约束，<b>只用于披露、不改三电总分算法</b>。"
+                 f"<b>{_gate_txt}</b>"
+                 "电耗效率修正（车重残差）与续航达成率修正属「电控+整车系统效率」，"
+                 "作为独立模块计入三电总分，不在上述规则分组内。峰值功率只维持约 10s、"
+                 "水分较大，故只作规格参考而非主导项；最高转速/电驱综合效率/集成度公开口径"
+                 "不统一，达覆盖率前不因单车补采加分。悬停可看逐项依据。")
         H.append("</div>")
 
     # ---- 空间与储物事实（v10.11.0）

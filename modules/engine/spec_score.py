@@ -217,18 +217,28 @@ _FALLBACK_RULES = {
 }
 
 
-def _pt_rules() -> dict:
-    """读三电阈值配置（唯一可写源），失败回退内置同值。"""
+def _pt_cfg() -> dict:
+    """读三电规则表全文（含 rules 与顶层 group_delta_cap），失败回退内置。"""
     global _PT_RULES_CACHE
     if _PT_RULES_CACHE is None:
         try:
             import paths
             with open(str(paths.cat("powertrain_rules.json")), encoding="utf-8") as f:
-                cfg = json.load(f)
-            _PT_RULES_CACHE = cfg.get("rules") or _FALLBACK_RULES
+                _PT_RULES_CACHE = json.load(f) or {}
         except (OSError, ValueError, ImportError):
-            _PT_RULES_CACHE = _FALLBACK_RULES
+            _PT_RULES_CACHE = {"rules": _FALLBACK_RULES}
     return _PT_RULES_CACHE
+
+
+def _pt_rules() -> dict:
+    """读三电阈值规则（rules 段），兼容旧版「缓存直接放 rules」注入，失败回退内置同值。"""
+    cfg = _pt_cfg()
+    rules = cfg.get("rules")
+    if isinstance(rules, dict) and rules:
+        return rules
+    if any(k in cfg for k in _FALLBACK_RULES):
+        return cfg
+    return _FALLBACK_RULES
 
 
 def _band_points(value: float, bands: list, key: str, cmp: str = "min"):
@@ -293,12 +303,23 @@ def check_single_credit(parts: list) -> str | None:
 # 按「缺数据 ≠ 差」纪律，若此刻启用，只会给少数补采字段的车加分，实质是
 # 单车定制口径。故设覆盖率闸门 ≥60% 才启用计分，当前仅结构化采集与披露。
 NEW_RULE_COVERAGE_MIN = 0.60
-NEW_RULE_FIELDS = {"edrive": "edrive_integration_n", "frunk": "frunk_l"}
+# key: (结构化字段, 三电分组, 目标维度)。每字段独立判定覆盖率——
+# 避免「某车采到了某项就加分」的单车定制口径；edrive/frunk 保留旧键兼容。
+NEW_RULE_FIELDS = {
+    "edrive": ("edrive_integration_n", "电控", "powertrain"),
+    "frunk": ("frunk_l", "空间", "space"),
+    "max_torque": ("max_torque_nm", "电机", "powertrain"),
+    "max_rpm": ("max_rpm", "电机", "powertrain"),
+    "rated_power": ("rated_power_kw", "电机", "powertrain"),
+    "edrive_eff": ("edrive_efficiency_pct", "电控", "powertrain"),
+    "sic_inverter": ("sic_inverter", "电控", "powertrain"),
+    "active_cooling": ("active_cooling", "电控", "powertrain"),
+}
 
 
 def new_rule_gate(cands: list[dict], trims_db: dict | None = None,
                   min_coverage: float = NEW_RULE_COVERAGE_MIN) -> dict:
-    """返回 {edrive: bool, frunk: bool, coverage: {...}}；两处调用共用同一闸门。"""
+    """返回各新规则项的启用布尔 + coverage 明细 + enabled_rules 集合。"""
     if trims_db is None:
         try:
             from modules.engine import trim_board as _TB
@@ -307,31 +328,80 @@ def new_rule_gate(cands: list[dict], trims_db: dict | None = None,
             trims_db = {}
     models = [c.get("model") for c in (cands or []) if c.get("model")]
     n = len(models)
+    rules = _pt_rules()
     cov = {}
-    for key, field in NEW_RULE_FIELDS.items():
+    for key, (field, group, dim) in NEW_RULE_FIELDS.items():
         have = 0
         for m in models:
             entry = trims_db.get(m) or {}
             if any((t or {}).get(field) is not None for t in (entry.get("trims") or [])):
                 have += 1
         ratio = have / n if n else 0.0
-        threshold = min_coverage
-        if key == "edrive":
-            threshold = float((_pt_rules().get("edrive") or {}).get("min_coverage") or min_coverage)
-        cov[key] = {"have": have, "n": n, "ratio": round(ratio, 4),
+        threshold = float((rules.get(key) or {}).get("min_coverage") or min_coverage)
+        cov[key] = {"field": field, "group": group, "dim": dim,
+                    "have": have, "n": n, "ratio": round(ratio, 4),
                     "min_coverage": threshold, "enabled": (n > 0 and ratio >= threshold)}
-    return {**{k: v["enabled"] for k, v in cov.items()}, "coverage": cov}
+    enabled = frozenset(k for k, v in cov.items() if v["enabled"])
+    return {**{k: v["enabled"] for k, v in cov.items()},
+            "coverage": cov, "enabled_rules": sorted(enabled)}
 
 
-def edrive_parts(s: dict) -> list[tuple]:
-    """电控集成度规则项（仅 new_rules=True 时由 powertrain_parts 追加）。"""
-    n = _n(s.get("edrive_integration_n"))
-    if n is None:
+def _enabled_set(new_rules) -> frozenset:
+    """把 new_rules 归一为启用项集合：True=全开，False/None=全关，集合/字典=按其键。"""
+    if new_rules is True:
+        return frozenset(NEW_RULE_FIELDS)
+    if not new_rules:
+        return frozenset()
+    if isinstance(new_rules, dict):
+        return frozenset(k for k, v in new_rules.items() if v)
+    return frozenset(new_rules)
+
+
+def _band_rule_parts(s: dict, key: str, field: str, item_name: str,
+                     band_key: str, val_label: str) -> list[tuple]:
+    """按 powertrain_rules.json 的 bands 生成单项规则分（只奖高规格，低值中性）。"""
+    val = _n(s.get(field))
+    if val is None:
         return []
-    er = _pt_rules().get("edrive") or {}
-    hit = _band_points(n, er.get("bands") or [], "min_n", "min")
-    pts, label = hit if hit else (float(er.get("default", 0.0)), "常规集成")
-    return [("电控集成", float(pts), f"{n:g}合1 {label} +{pts:g}")]
+    cfg = _pt_rules().get(key) or {}
+    hit = _band_points(val, cfg.get("bands") or [], band_key, "min")
+    pts, label = hit if hit else (float(cfg.get("default", 0.0)), "够用规格不扣分")
+    return [(item_name, float(pts), f"{val:g}{val_label} {label} +{pts:g}")]
+
+
+def motor_new_parts(s: dict, enabled=frozenset()) -> list[tuple]:
+    """电机组新规则项：峰值扭矩 / 最大转速 / 额定（持续）功率。"""
+    out: list[tuple] = []
+    if "max_torque" in enabled:
+        out.extend(_band_rule_parts(s, "max_torque", "max_torque_nm",
+                                    "峰值扭矩", "min_nm", "N·m"))
+    if "max_rpm" in enabled:
+        out.extend(_band_rule_parts(s, "max_rpm", "max_rpm",
+                                    "最大转速", "min_rpm", "rpm"))
+    if "rated_power" in enabled:
+        out.extend(_band_rule_parts(s, "rated_power", "rated_power_kw",
+                                    "额定功率", "min_kw", "kW"))
+    return out
+
+
+def edrive_parts(s: dict, enabled=frozenset()) -> list[tuple]:
+    """电控组新规则项：电驱效率 / SiC / 主动散热 / 集成度（集成度置末，兼容旧断言）。"""
+    out: list[tuple] = []
+    if "edrive_eff" in enabled:
+        out.extend(_band_rule_parts(s, "edrive_eff", "edrive_efficiency_pct",
+                                    "电驱效率", "min_pct", "%"))
+    if "sic_inverter" in enabled and s.get("sic_inverter") is True:
+        out.append(("SiC电控", 0.2, "SiC 碳化硅电控 +0.2"))
+    if "active_cooling" in enabled and s.get("active_cooling") is True:
+        out.append(("主动散热", 0.2, "电驱主动散热/持续高功率不衰减 +0.2"))
+    if "edrive" in enabled:
+        n = _n(s.get("edrive_integration_n"))
+        if n is not None:
+            er = _pt_rules().get("edrive") or {}
+            hit = _band_points(n, er.get("bands") or [], "min_n", "min")
+            pts, label = hit if hit else (float(er.get("default", 0.0)), "常规集成")
+            out.append(("电控集成", float(pts), f"{n:g}合1 {label} +{pts:g}"))
+    return out
 
 
 def frunk_parts(s: dict) -> list[tuple]:
@@ -468,8 +538,11 @@ def powertrain_parts(s, new_rules: bool = False):
         else:
             pts = float((R.get("cooling") or {}).get("other_known", -0.2))
             parts.append(("冷却", pts, f"{cool} {pts:g}"))
-    if new_rules:
-        parts.extend(edrive_parts(s))
+    # v10.83.0：电机/电控新规则项按「分字段覆盖率闸门」逐项追加；
+    # new_rules=True 表示全开（兼容旧单测），传 enabled_rules 集合则只启用达标项。
+    _en = _enabled_set(new_rules)
+    parts.extend(motor_new_parts(s, _en))
+    parts.extend(edrive_parts(s, _en))
     # 【出口强制校验】同一硬件只许计一次：谁把平台分/快充分改成同时为正，
     # 这里立刻抛错（而不是静默生成一个虚高的三电分）。
     _viol = check_single_credit(parts)
@@ -517,8 +590,8 @@ def powertrain_single_credit_audit(specs: list) -> dict:
 # 不在规则项里，属「电控+整车系统效率」范畴，在页面文案中说明归属，不混进规则分组求和。
 POWERTRAIN_GROUPS = {
     "电池": ("电芯", "电池容量", "续航", "冷却", "快充"),
-    "电机": ("电机功率",),
-    "电控": ("高压平台", "电控集成"),
+    "电机": ("电机功率", "峰值扭矩", "最大转速", "额定功率"),
+    "电控": ("高压平台", "电驱效率", "SiC电控", "主动散热", "电控集成"),
 }
 # 三电维内部三组的名义权重（仅用于披露占比说明，不参与打分）
 #   电池占比最高（成本 40–50%、本池规则项最多）；电机/电控受限于结构化数据覆盖。
@@ -715,7 +788,7 @@ def space_parts(s, new_rules: bool = False):
     seats = _n(s.get("seats"))
     if seats is not None and seats >= 6:
         parts.append(("座位", 0.4, "六座 +0.4"))
-    if new_rules:
+    if "frunk" in _enabled_set(new_rules):
         parts.extend(frunk_parts(s))
     return parts
 

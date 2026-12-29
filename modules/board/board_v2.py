@@ -79,11 +79,19 @@ def energy_facts(rows: list[dict], trim_data: dict | None,
     for r in rows:
         m = r.get("model")
         td = (trim_data or {}).get(m) or {}
-        best = td.get("best_trim")
+        # v10.83.0：与主榜评分配置同源——优先 scored_trim_used / best_trim_detail，
+        # 不再无条件取 best_trim（那会是同车另一档配置，造成表内配置与主榜打架）。
+        want = r.get("scored_trim_used") or r.get("best_trim")
         trims = td.get("trims") or []
-        t = next((x for x in trims if x.get("name") == best), None) or {}
-        bd = r.get("best_trim_detail") or {}
-        src = t or bd
+        t = next((x for x in trims if want and x.get("name") == want), None)
+        if not t:
+            bd = r.get("best_trim_detail") or {}
+            if bd:
+                t = bd
+            else:
+                want = td.get("best_trim")
+                t = next((x for x in trims if want and x.get("name") == want), None) or {}
+        src = t
         if not src:
             continue
         out[m] = {
@@ -94,6 +102,13 @@ def energy_facts(rows: list[dict], trim_data: dict | None,
             "charge_power_kw": src.get("charge_power_kw"),
             "consumption": src.get("consumption"),
             "max_power_kw": src.get("max_power_kw"),  # v10.15.5 电机功率列（三电三分披露）
+            "max_torque_nm": src.get("max_torque_nm"),
+            "max_rpm": src.get("max_rpm"),
+            "rated_power_kw": src.get("rated_power_kw"),
+            "edrive_integration_n": src.get("edrive_integration_n"),
+            "edrive_efficiency_pct": src.get("edrive_efficiency_pct"),
+            "sic_inverter": src.get("sic_inverter"),
+            "active_cooling": src.get("active_cooling"),
             "cell": src.get("cell_supplier"),
             "swap": src.get("swap"),
             "cltc_km": src.get("cltc_km"),

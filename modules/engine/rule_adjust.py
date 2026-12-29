@@ -108,8 +108,13 @@ def rule_parts(cands: list[dict], dim: str, new_rules: bool = False) -> dict:
     return out
 
 
-def _powertrain_groups(c: dict, trims_db: dict, new_rules: bool = False) -> dict:
-    """三电规则项的子维度分组披露：电池 / 电机 / 电控。"""
+def _powertrain_groups(c: dict, trims_db: dict, new_rules: bool = False,
+                       deltas: dict[str, float] | None = None) -> dict:
+    """三电规则项的子维度分组披露：电池 / 电机 / 电控。
+
+    v10.83.0：给定时用组内预算缩放后的实际 `deltas` 求各组求和，保证披露与
+    真正作用于总分的增量同源；`items` 同时带每项 delta 供复核。
+    """
     from modules.engine import spec_score as SS
     try:
         g = SS.powertrain_group_parts(_spec_of(c, trims_db), new_rules=new_rules)
@@ -119,9 +124,16 @@ def _powertrain_groups(c: dict, trims_db: dict, new_rules: bool = False) -> dict
     for name, items in g.items():
         if not items:
             continue
+        _items = []
+        for n, v, t in items:
+            _d = (deltas or {}).get(n)
+            _items.append({"name": n, "value": v, "text": t,
+                           "delta": round(_d, 2) if _d is not None else None})
         out[name] = {
-            "items": [{"name": n, "value": v, "text": t} for n, v, t in items],
-            "sum": round(sum(v for _n, v, _t in items), 2),
+            "items": _items,
+            "sum": round(sum((deltas or {}).get(n, 0.0) for n, _v, _t in items), 2)
+                   if deltas is not None
+                   else round(sum(v for _n, v, _t in items), 2),
             "nominal_weight": SS.POWERTRAIN_GROUP_WEIGHT.get(name),
         }
     return out
@@ -140,15 +152,23 @@ def apply_rule_adjust(cands: list[dict], dims=DIMS, alpha=ALPHA, cap=CAP,
     fixed_medians = fixed_medians or {}
     from modules.engine import spec_score as _SS
     gate = _SS.new_rule_gate(cands)
-    gate_key = {"powertrain": "edrive", "space": "frunk"}
+    enabled = set(gate.get("enabled_rules") or ())
+    dim_rule_keys = {
+        "powertrain": frozenset({"max_torque", "max_rpm", "rated_power",
+                                 "edrive_eff", "sic_inverter", "active_cooling", "edrive"}),
+        "space": frozenset({"frunk"}),
+    }
     summary: dict[str, dict] = {"rule_coverage_gate": gate}
     for dim in dims:
-        parts = rule_parts(cands, dim, new_rules=bool(gate.get(gate_key.get(dim, ""))))
+        parts = rule_parts(cands, dim,
+                           new_rules=(enabled & dim_rule_keys[dim]) if dim in dim_rule_keys else False)
         if not parts:
             continue
         item_names = sorted({n for ps in parts.values() for n, _v, _t in ps})
-        adj = {m: 0.0 for m in parts}
-        detail: dict[str, dict] = {m: {} for m in parts}
+        item_delta: dict[str, dict[str, float]] = {m: {} for m in parts}
+        medians: dict[str, float] = {}
+        texts: dict[str, dict[str, str]] = {m: {} for m in parts}
+        values: dict[str, dict[str, float]] = {m: {} for m in parts}
         for item in item_names:
             vals = {}
             for m, ps in parts.items():
@@ -162,11 +182,36 @@ def apply_rule_adjust(cands: list[dict], dims=DIMS, alpha=ALPHA, cap=CAP,
                 if len(vals) < min_peers:
                     continue
                 med = statistics.median([v for v, _t in vals.values()])
+            medians[item] = med
             for m, (v, t) in vals.items():
-                d = (v - med) * alpha
-                adj[m] += d
-                detail[m][item] = {"value": v, "median": round(med, 2),
-                                   "delta": round(d, 2), "text": t}
+                item_delta[m][item] = (v - med) * alpha
+                values[m][item] = v
+                texts[m][item] = t
+        # v10.83.0：组内 delta 预算上限（电机/电控各 ±0.5，电池不设限）——
+        # 让三组名义权重有实际约束，防止电池项继续稀释电机/电控；超预算按比例缩放。
+        caps = (_SS._pt_cfg().get("group_delta_cap") or {}) if dim == "powertrain" else {}
+        if caps:
+            gmap = {name: g for g, names in _SS.POWERTRAIN_GROUPS.items() for name in names}
+            for m, dm in item_delta.items():
+                gsum: dict[str, float] = {}
+                for item, d in dm.items():
+                    g = gmap.get(item, "电池")
+                    gsum[g] = gsum.get(g, 0.0) + d
+                for g, gtotal in gsum.items():
+                    gcap = caps.get(g)
+                    if gcap is None or abs(gtotal) <= gcap:
+                        continue
+                    scale = gcap / abs(gtotal)
+                    for item, d in dm.items():
+                        if gmap.get(item, "电池") == g:
+                            dm[item] = d * scale
+        adj = {m: sum(dm.values()) for m, dm in item_delta.items()}
+        detail: dict[str, dict] = {m: {} for m in parts}
+        for m, dm in item_delta.items():
+            for item, d in dm.items():
+                detail[m][item] = {"value": values[m][item],
+                                   "median": round(medians[item], 2),
+                                   "delta": round(d, 2), "text": texts[m][item]}
         touched = []
         for c in cands:
             m = c.get("model")
@@ -193,8 +238,10 @@ def apply_rule_adjust(cands: list[dict], dims=DIMS, alpha=ALPHA, cap=CAP,
             # 这辆车是电池好还是补能快，而不是只看到一个笼统的「三电 8.5」。
             if dim == "powertrain":
                 from modules.engine import trim_board as _TB
+                _g_deltas = {k: v.get("delta") for k, v in detail[m].items()
+                             if isinstance(v.get("delta"), (int, float))}
                 groups = _powertrain_groups(c, _TB.load_trims(),
-                                            new_rules=bool(gate.get("edrive")))
+                                            new_rules=enabled, deltas=_g_deltas)
                 if groups:
                     c["rule_adjust"][dim]["groups"] = groups
             touched.append(m)

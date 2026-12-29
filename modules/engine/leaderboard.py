@@ -373,6 +373,12 @@ def score_rows(cands: list[dict], cfg: dict, weights: list[float] | None = None)
             # v10.82.0：前备箱/电控集成度结构化事实（仅披露，不计分）
             "frunk_l": _frunk, "edrive_integration_n": _edrive_n,
             "edrive_efficiency_pct": _edrive_eff,
+            # v10.83.0：评分配置锚透传给页面事实区块，避免 energy_facts
+            # 只拿到 best_trim 而与主榜分数/指导价错配（MG07 610 vs 845）
+            "scored_trim_used": c.get("scored_trim_used"),
+            "scored_trim_basis": c.get("scored_trim_basis"),
+            "best_trim": c.get("best_trim"),
+            "best_trim_detail": c.get("best_trim_detail"),
         })
     rows.sort(key=lambda r: -r["total"])
     return rows
@@ -1785,6 +1791,37 @@ def top_table(cands: list[dict], cfg: dict, weights: list[float] | None = None,
                  "各档以本档中位为 8.0 中性、**跨档不可直比**（同档更便宜且产品力不减才加分，"
                  "避免「便宜即优点」让清库车霸榜）。两个问题分开看：账面效率看本表、"
                  "预算内谁最值看同档 value、不看价格比硬件看纯产品力总榜。")
+    # v10.83.0：三电「电池 / 电机 / 电控」分组构成（与页面三电表同源，均取 rule_adjust 审计字段）
+    from modules.engine import spec_score as _SS
+    _gate = _SS.new_rule_gate(cands)
+    _cov = _gate.get("coverage") or {}
+    _pt_keys = ("max_torque", "max_rpm", "rated_power", "edrive_eff",
+                "sic_inverter", "active_cooling", "edrive")
+    _on = [k for k in _pt_keys if (_cov.get(k) or {}).get("enabled")]
+    _off = [f"{k} {(_cov.get(k) or {}).get('have', 0)}/{(_cov.get(k) or {}).get('n', 0)}"
+            for k in _pt_keys if not (_cov.get(k) or {}).get("enabled") and _cov.get(k)]
+    L.append("")
+    L.append("### 三电分组构成（电池 / 电机 / 电控，规则项相对中位求和，仅披露）")
+    L.append("")
+    L.append("| 名次 | 车型 | 电池 | 电机 | 电控 |")
+    L.append("|---|---|---:|---:|---:|")
+    for i, r in enumerate(ranked[:10], 1):
+        _c = by.get(r["model"]) or {}
+        _g = ((_c.get("rule_adjust") or {}).get("powertrain") or {}).get("groups") or {}
+        _cells = []
+        for _gk in ("电池", "电机", "电控"):
+            _s = (_g.get(_gk) or {}).get("sum")
+            _cells.append(f"{_s:+.2f}" if isinstance(_s, (int, float)) else "—")
+        L.append(f"| {i} | {r['model']} | " + " | ".join(_cells) + " |")
+    L.append("")
+    L.append("> **三电三组怎么读**：电池=电芯+容量+续航+冷却+快充；电机=峰值功率+峰值扭矩（及达标的"
+             "最大转速/额定功率）；电控=高压平台（及达标的电驱效率/SiC/主动散热/集成度）。"
+             "三列是逐项相对本池有数据中位、乘 α 后的组内求和，电机/电控组受 ±0.5 组内预算约束，"
+             "**只用于披露，不改三电总分算法**；缺数据≠差，不参与该项中位锚。"
+             f"分字段覆盖率闸门（各 ≥60% 才启用计分）：已启用 **{'、'.join(_on) or '无'}**；"
+             f"未达标仅披露不计分：{'、'.join(_off) or '无'}。"
+             "最高转速/电驱综合效率/电控集成度公开口径不统一，不因单车补采加分；"
+             "电耗效率与续航达成率修正属独立模块，计入三电总分但不并入上表。")
     L.append("")
     L.append("")
     # v10.74.6：十维分明细（与页面「总分构成」同一把尺：≈=插补）。

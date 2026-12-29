@@ -202,7 +202,8 @@ CASES = [
     ("BUG-179", "性价比分母错配主榜评分配置:取trim_annotate.best_trim(逐配置最高分高配)当ppw分母,与产品力/主榜指导价非同一配置(MG07 12.69→14.99、奥迪E5 23.59→26.99错进>25万档、Model3 23.55→25.95错进>25万档)→scoring_price优先候选池trim.price,仅缺失/非数值回退best_trim→price_guide[0],三车性价比倒挂消失", "v10.81.0"),
     ("BUG-180", "跨价位性价比只见档内value、不见账面效率ppw:summary只留档中位与value调整量,读者看不到低价档每万元产品力天然更高(实测≤15万0.710 vs >25万0.277,2.57倍),易把跨档不可比的value当绝对性价比→score_rows透传value_residual+summarize落盘detail/bins_n+报告/页面并列ppw列与四档中位参考线,value算法不动(仍档内残差防低价偏置)", "v10.81.1"),
     ("BUG-181", "换电正向缓解被当作硬条件惩罚:verdicts查静态分/自带旧回退,analyze与形式统计把pt>0的缓解项误计为硬条件车并降档→判定改读实际hard条目(H3实际−4),仅downgrade或pt<0才降档/计惩罚,换电缓解独立绿标不降档;builder共享SWAP_ADVANTAGE及逐车字段,JS镜像与独立行为断言同步", "v10.82.0"),
-    ("BUG-182", "MG07三电7.62/9.3口径分裂+18合1电控与168L前备箱规则零覆盖:with_config_scores/board_v2用best_trim(845版14.99万·9.3)覆盖主榜而指导价/ppw/逐配置锚610版12.69万·7.62→统一走resolve_score_ref评分配置五处同源;新增frunk_l/edrive_integration_n结构化字段与规则项+覆盖率闸门≥60%(当前7/28与1/28仅披露不计分),避免为单车定制加分", "v10.82.1"),
+    ("BUG-182", "MG07三电7.62/9.3口径分裂+18合1电控与168L前备箱规则零覆盖:with_config_scores/board_v2用best_trim(845版14.99万·9.3)覆盖主榜而指导价/ppw/逐配置锚610版12.69万·7.62→统一走resolve_score_ref评分配置五处同源;新增frunk_l/edrive_integration_n结构化字段与规则项+覆盖率闸门≥60%(当前8/28与2/28仅披露不计分),避免为单车定制加分", "v10.82.1"),
+    ("BUG-183", "三电仅电池主导、电机转速与电控集成零覆盖:峰值扭矩在trims库有14/28却未映射进spec,最大转速/额定功率/电驱效率/SiC/主动散热全池0覆盖→spec_from_trim全量透传+powertrain_rules分字段阈值与闸门(各≥60%才启用)+电机/电控组±0.5增量预算;全榜补采后扭矩28/28启用、其余未达标仅披露;报告与HTML同源展示三电三组与峰值扭矩", "v10.83.0"),
 ]
 
 
@@ -4538,7 +4539,7 @@ def t126():
     assert rules["cooling"]["exact"] == SS._FALLBACK_RULES["cooling"]["exact"], "冷却配置与fallback漂移"
     # 源码级：powertrain_parts 通过 _pt_rules() 读配置，不再写死旧档分
     src = inspect.getsource(SS.powertrain_parts)
-    assert "_pt_rules()" in src and "powertrain_rules" in inspect.getsource(SS._pt_rules), \
+    assert "_pt_rules()" in src and "powertrain_rules" in inspect.getsource(SS._pt_cfg), \
         "powertrain_parts 未走配置化唯一源"
     # 快充 ≤8min 单列：5.8min 应拿最高档 1.4（旧表 5.8 与 11min 同为 1.4，无区分）
     fc = [v for n, v, _ in SS.powertrain_parts({"charge_10_80_min": 5.8}) if n == "快充"]
@@ -6498,7 +6499,8 @@ def t182():
     # ② 覆盖率闸门：当前未启用；反向注入合成全覆盖时必须启用并产出新规则项
     gate = SS.new_rule_gate(cands)
     assert not gate["edrive"] and not gate["frunk"], gate
-    assert gate["coverage"]["frunk"]["have"] == 7 and gate["coverage"]["edrive"]["have"] == 1
+    assert gate["coverage"]["frunk"]["have"] == 8 and gate["coverage"]["edrive"]["have"] == 2
+    assert gate["max_torque"] and gate["coverage"]["max_torque"]["have"] == 28
     fake_db = {"测试车": {"trims": [{"name": "t", "frunk_l": 150, "edrive_integration_n": 18}]}}
     fake_gate = SS.new_rule_gate([{"model": "测试车"}] * 4, fake_db)
     assert fake_gate["edrive"] and fake_gate["frunk"], fake_gate
@@ -6511,7 +6513,95 @@ def t182():
     assert "前备箱" not in str(rep.get("detail", {}).get("MG 07 纯电", {})), "闸门失效：未达标却进分"
     assert rep["rule_coverage_gate"]["frunk"] is False
     return ("MG07评分配置610版12.69/三电7.62五处同源/168L+18合1结构化披露不计分/"
-            "覆盖率闸门25%与4%不启用/全覆盖合成反向注入启用新项")
+            "覆盖率闸门28.6%与7.1%不启用/全覆盖合成反向注入启用新项")
+
+
+def t183():
+    """BUG-183：三电电池独大，电机功率/转速与电控集成/效率未纳入（v10.83.0）。"""
+    import copy
+    from modules.engine import spec_score as SS
+    from modules.engine import rule_adjust as RA
+    from modules.engine import trim_board as TB
+    from modules.engine import trim_annotate as TA
+    from modules.engine import leaderboard as LB
+    from modules.board import board_v2 as BV
+    cfg = json.load(open(str(paths.cat("car_midsedan_allprice.json")), encoding="utf-8"))
+    cands = json.load(open(os.path.join(HERE, "runs", "midsedan_bev_pool_202611.json"),
+                           encoding="utf-8"))["candidates"]
+    rules = json.load(open(str(paths.cat("powertrain_rules.json")), encoding="utf-8"))
+    # ① 字段映射 + 规则阈值配置化
+    src = _read("engine/trim_board.py")
+    for f in ("max_torque_nm", "max_rpm", "rated_power_kw", "sic_inverter", "active_cooling"):
+        assert f in src, f"spec_from_trim 未透传 {f}"
+    for k in ("max_torque", "max_rpm", "rated_power", "edrive_eff", "sic_inverter", "active_cooling"):
+        assert k in rules["rules"] and rules["rules"][k].get("min_coverage") == 0.6, k
+    assert rules["group_delta_cap"]["电机"] == 0.5 and rules["group_delta_cap"]["电控"] == 0.5
+    # ② 分字段覆盖率闸门：扭矩全池补采达标启用；转速/电控未达标只披露
+    gate = SS.new_rule_gate(cands)
+    assert gate["max_torque"] and gate["coverage"]["max_torque"]["have"] == 28, gate["coverage"]["max_torque"]
+    for k in ("edrive", "max_rpm", "rated_power", "edrive_eff", "sic_inverter", "active_cooling", "frunk"):
+        assert not gate[k], f"覆盖率未达60%却启用 {k}"
+    assert set(gate["enabled_rules"]) == {"max_torque"}, gate["enabled_rules"]
+    # 规则项按启用集合产出：False 不产新项，指定集合只产达标项
+    s = {"max_torque_nm": 750, "max_rpm": 24200, "rated_power_kw": 180,
+         "edrive_efficiency_pct": 93, "sic_inverter": True, "active_cooling": True,
+         "edrive_integration_n": 18}
+    assert not any(n in {x[0] for x in SS.powertrain_parts(s, new_rules=False)}
+                   for n in ("峰值扭矩", "最大转速", "额定功率", "电驱效率", "SiC电控", "主动散热", "电控集成"))
+    only_tq = {x[0] for x in SS.powertrain_parts(s, new_rules={"max_torque"})}
+    assert "峰值扭矩" in only_tq and "电控集成" not in only_tq and "最大转速" not in only_tq
+    assert "峰值扭矩" in SS.POWERTRAIN_GROUPS["电机"] and "电驱效率" in SS.POWERTRAIN_GROUPS["电控"]
+    # ③ 组内预算：全启用合成样本，电机/电控组实际 delta 之和均不得超 ±0.5
+    syn = [{"model": f"合成{i}", "trim": {"name": "t", "price": 20.0},
+            "scores": {"powertrain": 8.0, "space": 8.0}}
+           for i in range(4)]
+    fake_db = {f"合成{i}": {"trims": [dict(
+        s, name="t", price=20.0, battery_kwh=80,
+        max_torque_nm=250 + 180 * i, max_rpm=14000 + 3000 * i,
+        rated_power_kw=80 + 40 * i, edrive_efficiency_pct=87 + 2 * i,
+        edrive_integration_n=6 + 4 * i)]} for i in range(4)}
+    orig_load = TB.load_trims
+    TB.load_trims = lambda: fake_db
+    try:
+        g_all = SS.new_rule_gate(syn)
+        assert len(g_all["enabled_rules"]) >= 7, g_all["enabled_rules"]
+        RA.apply_rule_adjust(syn)
+    finally:
+        TB.load_trims = orig_load
+    gmap = {n: g for g, names in SS.POWERTRAIN_GROUPS.items() for n in names}
+    for c in syn:
+        items = (c.get("rule_adjust", {}).get("powertrain", {}) or {}).get("items") or {}
+        assert items, f"{c['model']} 规则增量未应用"
+        for gn in ("电机", "电控"):
+            dsum = sum(v["delta"] for k, v in items.items() if gmap.get(k) == gn)
+            assert abs(dsum) <= 0.5 + 1e-6, (c["model"], gn, dsum)
+            # 分组披露必须与预算缩放后的实际增量同源（不是原始未缩放求和）
+            gs = ((c.get("rule_adjust") or {}).get("powertrain", {})
+                  or {}).get("groups", {}).get(gn, {}).get("sum")
+            assert isinstance(gs, (int, float)) and abs(gs - dsum) <= 0.02, (
+                c["model"], gn, gs, dsum)
+    # ④ 报告与页面同源展示三电三组、峰值扭矩、动态闸门文案
+    rep = LB.top_table(cands, cfg, n=6, use_ci=False)["report"]
+    assert "### 三电分组构成（电池 / 电机 / 电控" in rep, "报告缺三电分组表"
+    assert "已启用 **max_torque**" in rep, "报告闸门文案未反映扭矩启用"
+    html = open(os.path.join(HERE, "runs", "midsedan_bev_202612_final", "榜单.html"),
+                encoding="utf-8").read()
+    assert "<th>峰值扭矩</th>" in html and "分字段覆盖率闸门" in html and "max_torque" in html
+    # ⑤ 反向注入：覆盖率为 0 时闸门必须关闭（不因单车补采加分）
+    zero_db = {"X": {"trims": [{"name": "t", "max_torque_nm": None}]}}
+    assert SS.new_rule_gate([{"model": "X"}], zero_db)["max_torque"] is False
+    # ⑥ 三电事实表与评分配置同源（不再取 best_trim 845 版）
+    staged = copy.deepcopy(cands)
+    RA.apply_rule_adjust(staged)
+    from modules.engine import powertrain_efficiency as PE
+    PE.apply_efficiency(staged)
+    inj = LB.with_config_scores(staged, cfg)
+    td = TA.annotate_all(staged, cfg)
+    ef = BV.energy_facts(BV.main_board(inj, cfg), td, {})
+    assert ef["MG 07 纯电"]["trim"] == "纯电 610 激光雷达版", ef["MG 07 纯电"]["trim"]
+    assert abs(ef["MG 07 纯电"]["max_torque_nm"] - 300.0) < 1e-6
+    return ("分字段闸门扭矩28/28启用其余未达标仅披露/电机电控组±0.5预算/"
+            "报告与HTML同源三电三组+峰值扭矩/反向注入零覆盖自动关闭/事实表锚评分配置")
 
 
 def t167():
@@ -7157,7 +7247,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183]
 
 
 def run():

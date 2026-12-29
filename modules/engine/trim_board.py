@@ -126,6 +126,13 @@ def spec_from_trim(trim: dict, base_spec: dict | None = None) -> dict:
     # 走 spec_score 分档 + rule_adjust 逐项中位锚，高低功率得到温和相对差。
     if trim.get("max_power_kw") is not None:
         s["max_power_kw"] = trim["max_power_kw"]
+    # v10.83.0：补齐电机/电控结构化字段透传（此前峰值扭矩在 trims 库已有 14/28
+    # 却未映射进 spec，最大转速/额定功率/电驱效率等则全池 0 覆盖）。
+    # 每项各自走覆盖率闸门（≥60% 才计分），未达标只披露、不推断、不编造。
+    for _k in ("max_torque_nm", "max_rpm", "rated_power_kw",
+               "sic_inverter", "active_cooling"):
+        if trim.get(_k) is not None:
+            s[_k] = trim[_k]
     # v10.51.0：底盘事实（悬架形式/驱动形式）→ 操控维规则（spec_score.control_parts
     # 消费 susp_front/susp_rear/drive）。结构化优先：trim 有值则覆盖文本提取值
     # （_spec_of 先 extract 后本映射，同字段以结构化为准——与 voltage_v 同纪律）。
@@ -159,7 +166,7 @@ def score_trim(trim: dict, base_spec: dict | None, cfg: dict,
     total = None
     if all(isinstance(v, (int, float)) for v in dims.values()) and tw:
         total = round(sum(dims[k] * wmap.get(k, 0) for k in dims) / tw * 10, 1)
-    return {
+    out = {
         "name": trim.get("name"), "price": price,
         "battery_kwh": trim.get("battery_kwh"), "cell_supplier": trim.get("cell_supplier"),
         "charge": trim.get("charge"), "cltc_km": trim.get("cltc_km"),
@@ -167,6 +174,14 @@ def score_trim(trim: dict, base_spec: dict | None, cfg: dict,
         "imputed": imputed, "reasons": reasons,
         "note": trim.get("note", ""),
     }
+    # v10.83.0：电机/电控结构化事实随逐配置分透传，供页面三电表与评分配置同源展示。
+    # 此前固定字段表把这些新采字段丢掉，导致规则层已计分、页面却显示「—」。
+    for _k in ("max_power_kw", "max_torque_nm", "max_rpm", "rated_power_kw",
+               "edrive_integration_n", "edrive_efficiency_pct",
+               "sic_inverter", "active_cooling", "frunk_l"):
+        if trim.get(_k) is not None:
+            out[_k] = trim[_k]
+    return out
 
 
 def load_verified(path: str | None = None) -> dict[str, dict]:

@@ -446,6 +446,16 @@ def annotate_all(cands: list[dict], cfg: dict) -> dict:
                 # v10.11.0：三电与补能事实透传（页面「三电与补能」区块用）
                 "voltage_v": t.get("voltage_v"), "consumption": t.get("consumption"),
                 "charge_power_kw": t.get("charge_power_kw"), "swap": t.get("swap"),
+                # v10.83.0：电机/电控补采字段透传，供 energy_facts 与评分配置同源展示
+                "max_power_kw": t.get("max_power_kw"),
+                "max_torque_nm": t.get("max_torque_nm"),
+                "max_rpm": t.get("max_rpm"),
+                "rated_power_kw": t.get("rated_power_kw"),
+                "edrive_integration_n": t.get("edrive_integration_n"),
+                "edrive_efficiency_pct": t.get("edrive_efficiency_pct"),
+                "sic_inverter": t.get("sic_inverter"),
+                "active_cooling": t.get("active_cooling"),
+                "frunk_l": t.get("frunk_l"),
                 "scores": sc, "total": weighted_total(sc, Wc), "power_score": pp_score,
                 "confidence": conf, "deltas": ds,
                 "score_cap": _pt_cap,
