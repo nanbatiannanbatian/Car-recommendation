@@ -336,26 +336,23 @@ def trim_readme(text: str) -> str:
         head.append(l)
         if l.startswith("> 无模型调用") and "当前版本" in l:
             break
-    # v10.82.1：当前版本行把「当前说明 + 全部历史版本」压在一行（包内 23KB），
-    # 而历史要点已随包在 @references/evolution.md，源码树/GitHub README 保留完整。
+    # v10.82.1：历史上当前版本行把「当前说明 + 全部历史版本」压在一行（包内 23KB），
     # 打包期只保留当前版本说明，历史段换成指针，省约 22KB 守住 3MB 余量门槛。
+    # v10.86.1：源码树 README 已移除重复逐版历史，该分支幂等保留（兼容旧结构）。
     _cut = 0
     _head2: list[str] = []
     for l in head:
         if l.startswith("> ") and "当前版本 **v" in l and "。历史 **v" in l:
             cur, hist = l.split("。历史 **v", 1)
             _cut += len(hist.encode("utf-8"))
-            # v10.83.0：当前版本说明只留「版本号＋标题＋验收」一行，
-            # 详细根因/改动见 @references/evolution.md 与源码 README，守住 200KB 余量。
             if "**：" in cur and "验收：" in cur:
-                # v10.84.0：包内当前版本只留「版本号＋标题」，详细根因/改动/验收
-                # 见 @references/evolution.md（源码树 README 保留完整当前版本说明）。
                 cur = cur.split("**：", 1)[0] + "**"
-            _head2.append(cur.rstrip() + "。历史版本要点见 `@references/evolution.md`，源码仓库有完整记录。")
+            _head2.append(cur.rstrip() + "。历史版本要点见 `@references/evolution.md`。")
         else:
             _head2.append(l)
     head = _head2
-    assert _cut > 10_000, f"README 当前版本行历史段精简未生效（仅省 {_cut} 字节）"
+    if head and "。历史 **v" in "\n".join(lines[:6]):
+        assert _cut > 10_000, f"README 当前版本行历史段精简未生效（仅省 {_cut} 字节）"
     # 去掉 head 里可能混入的历史版本引用块(第5行起 > vX)
     head = [l for l in head if not re.match(r'^>\s*v\d+\.\d+', l)]
     # 按 ## 章节切块，只取保留章节
@@ -376,9 +373,8 @@ def trim_readme(text: str) -> str:
             kept.append(title.rstrip())
             kept.extend(body)
     pointer = ["", "---", "",
-               "> 本 README 为发布包精简版。模块结构与逐版本变更的完整资料随包见 "
-               "`SKILL.md`、`references/detail.md`（详细能力）与 `references/evolution.md`（完整演进史）；"
-               "源码仓库亦有完整 README。"]
+               "> 本 README 为发布包精简版。模块能力与逐版本要点随包见 "
+               "`SKILL.md`、`references/detail.md`（详细能力）与 `@references/evolution.md`（每版标题与一句结论）。"]
     return '\n'.join(head + [""] + kept + pointer).rstrip() + '\n'
 
 
@@ -450,12 +446,11 @@ def trim_evolution(text: str) -> str:
     head = [
         "# 版本演进史（发布包精简版：v9.0.0 – v10.x 逐版要点）",
         "",
-        "> 仅留全版本标题与活跃标识符索引；完整根因/方案/验收见源码仓库同文件，"
-        "当前口径以 `SKILL.md` / `references/detail.md` 为准。",
+        "> 仅留全版本标题与活跃标识符索引；当前能力口径以 `SKILL.md` / `references/detail.md` 为准。",
         "",
         "## 目录",
         "",
-        "- v9.x / v10.x 逐版要点，按版本号倒序排列；完整验收明细在源码仓库。",
+        "- v9.x / v10.x 全版本标题倒序排列；每版一句核心结论见源码树同文件。",
         "",
     ]
     # v10.81.0 二次收紧：143 段「标题+首句+标识符行」仍达 59KB，包体距 3MB 只剩
@@ -494,7 +489,7 @@ def trim_evolution(text: str) -> str:
         if idx in recent and idx in firsts:
             kept.append(firsts[idx])
     kept.append("")
-    kept.append("## 活跃标识符索引（完整说明见源码仓库同文件）")
+    kept.append("## 活跃标识符索引（当前口径见 `SKILL.md` / `references/detail.md`）")
     for k in _LIVE_IDS:
         if k in id_by_key:
             kept.append(f"- `{k}`：{id_by_key[k][:10]}")

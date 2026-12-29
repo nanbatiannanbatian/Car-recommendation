@@ -256,6 +256,21 @@ def _selftest_ref_syntax() -> None:
         "检查8 误报：@ 引用被错误拦截"
 
 
+# ---- 检查 9：源码树文档精简不反弹（v10.86.1） -------------------------------
+# 逐版历史统一由 references/evolution.md 承载（每版标题+一句结论），
+# README 不再重复 80 个逐版段；四份主文档总量设上限防止再次膨胀逼近打包门槛。
+def check_doc_compaction(texts: dict[str, str], results: list) -> None:
+    readme = texts.get("README.md", "")
+    hist = [l for l in readme.splitlines() if re.match(r"^## v\d", l)]
+    _check(results, f"源码README无重复逐版历史({len(hist)}处)", not hist,
+           "; ".join(hist[:3]))
+    evo = texts.get("evolution.md", "")
+    n_evo = len(re.findall(r"^## v\d", evo, re.M))
+    _check(results, f"源码evolution版本段保留({n_evo}段)", n_evo >= 140)
+    total = sum(len(v.encode("utf-8")) for v in texts.values())
+    _check(results, f"源码主文档总量<350KB({total/1024:.1f}KB)", total < 350 * 1024)
+
+
 # ---- 运行 -------------------------------------------------------------------
 def audit_source() -> list[tuple[str, bool, str]]:
     """源码树体检（快速，钩子用）。"""
@@ -271,6 +286,7 @@ def audit_source() -> list[tuple[str, bool, str]]:
     check_no_bundled_category_paths(all_texts, results)
     check_no_bundled_json_claims(all_texts, results)
     check_ref_syntax(texts, results)
+    check_doc_compaction(texts, results)
     return results
 
 
