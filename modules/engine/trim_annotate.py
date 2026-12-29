@@ -166,11 +166,12 @@ def deltas_for(trim: dict, ref: dict) -> list[dict]:
         out.append({"dim": "adas", "delta": 0.8, "conf": "high", "why": "新增激光雷达"})
     elif lidar(ref) and not lidar(trim):
         out.append({"dim": "adas", "delta": -0.8, "conf": "high", "why": "无激光雷达"})
-    # 性价比：按 kWh/万元 相对变化
+    # 性价比（BUG-186 对称分母）：旧式 (v1-v0)/v0 非反对称，换 ref 会反转
+    # 最高分（荣威D7 EV 2-周期振荡）；改用均值分母后 d(a,b)=-d(b,a)。
     p1, p0 = trim.get("price"), ref.get("price")
     if p1 and p0 and k1 and k0:
         v1, v0 = k1 / p1, k0 / p0
-        d = max(-1.0, min(1.0, (v1 - v0) / max(v0, 1) * 2))
+        d = max(-1.0, min(1.0, (v1 - v0) / max((v1 + v0) / 2, 1) * 2))
         if abs(d) >= 0.15:
             out.append({"dim": "value", "delta": round(d, 2),
                         "conf": "medium", "why": f"kWh/万元 {v0:.2f}→{v1:.2f}"})
@@ -355,8 +356,16 @@ def resolve_ref(name: str, trims: list[dict], cands_for_model: list[dict] | None
     return ref, True, basis
 
 
-def annotate_all(cands: list[dict], cfg: dict) -> dict:
-    """给每个车的所有配置生成人工口径分（base_scores + delta）。"""
+def annotate_all(cands: list[dict], cfg: dict,
+                 ref_override: dict | None = None,
+                 delta_base: dict | None = None) -> dict:
+    """给每个车的所有配置生成人工口径分（base_scores + delta）。
+
+    ref_override（v10.86.0 / BUG-186）：显式指定评分配置（供回归/对照）。
+    delta_base：逐配置差异的固定比较基准。v10.86.0 起评分配置统一切到「逐配置
+    总分最高配置」，而 delta 仍锚定入池人工基准（存于 c['_delta_base']），
+    使逐配置总分不随评分配置切换而漂移、最高分与评分配置严格自洽、无循环。
+    """
     tdb = load_trims()
     # 权重随 --category 走，不再用模块级旧权重（页面/判档/主榜同一口径）。
     # v10.74 根因修复：旧版 `if d["key"] in W` 用模块级 8 维常量做白名单，
@@ -379,17 +388,27 @@ def annotate_all(cands: list[dict], cfg: dict) -> dict:
         # 候选池指导价精确锚定优先，避免 trims 人工 ref 副本漂移（秦MAX 曾把
         # 630超越型 13.29万 错配到 530领先型）。ref 只在价格未唯一命中时回退。
         _same_model = [c for c in cands if c.get("model") == model]
-        ref, ref_basis = resolve_score_ref(c, entry)
-        ref_fallback = False
+        _forced = (ref_override or {}).get(model)
+        if _forced is not None:
+            ref, ref_basis, ref_fallback = _forced, "逐配置总分最高配置（BUG-186 裁决）", False
+        else:
+            ref, ref_basis = resolve_score_ref(c, entry)
+            ref_fallback = False
         if ref is None:
             # 价格/config 名都没命中：沿用旧的代表配置兜底，不静默打 low。
             ref_name = entry.get("scored_trim") or ""
             ref, ref_fallback, ref_basis = resolve_ref(ref_name, entry["trims"], _same_model)
         ref_name_real = ref.get("name") if ref else None
+        # BUG-186：delta 比较基准与评分配置解耦——始终用入池人工基准，
+        # 否则把 ref 切到最高分配置后 delta 反转，最高分配置自身反而不是最高分。
+        _dref = ((delta_base or {}).get(model)
+                 or c.get("_delta_base")
+                 or ref)
+        _dname = _dref.get("name") if _dref else None
         trims = []
         for t in entry["trims"]:
             # v9.7.4：匹配不到参考配置时不下 delta（宁可不加分，不在错基准上加分）
-            ds = deltas_for(t, ref) if (ref and t is not ref) else []
+            ds = deltas_for(t, _dref) if (_dref and t.get("name") != _dname) else []
             sc = dict(base)
             for d in ds:
                 sc[d["dim"]] = round(max(0, min(10, sc.get(d["dim"], 8) + d["delta"])), 2)
@@ -475,6 +494,62 @@ def annotate_all(cands: list[dict], cfg: dict) -> dict:
             "source": entry.get("url", ""), "date": entry.get("date", ""),
         }
     return out
+
+
+def resolve_best_score_refs(cands: list[dict], cfg: dict,
+                            tdb: dict | None = None) -> tuple[dict, dict]:
+    """每车逐配置总分最高的配置（BUG-186，固定入池人工基准、确定性）。
+
+    delta 若随评分配置切换会翻转并陷入 2-周期（荣威D7 EV），故 delta 固定锚
+    入池人工基准；逐配置总分成为绝对属性，一次取 max 即唯一确定。
+    """
+    tdb = tdb if tdb is not None else load_trims()
+    ann = annotate_all(cands, cfg)
+    sel: dict[str, dict] = {}
+    for c in cands:
+        m = c["model"]
+        best_name = (ann.get(m) or {}).get("best_trim")
+        trims = (tdb.get(m) or {}).get("trims") or []
+        t = next((x for x in trims if x.get("name") == best_name), None)
+        if t is not None:
+            sel[m] = t
+    return sel, {"converged": True, "rounds": 1, "history": [],
+                 "method": "逐配置总分最高·固定入池人工基准（无循环）"}
+
+
+def apply_best_score_refs(cands: list[dict], cfg: dict,
+                          tdb: dict | None = None) -> dict:
+    """把每车评分配置改锚逐配置最高分，写回内存态 c['trim']（五处同源、幂等）。"""
+    tdb = tdb if tdb is not None else load_trims()
+    # 先固定 delta 入池基准再裁决；重复裁决沿用首次基准，不把最高分当基准。
+    for c in cands:
+        if "_scoring_ref_from" in c:
+            continue
+        if "_delta_base" not in c:
+            _ref, _basis = resolve_score_ref(c, tdb.get(c["model"]) or {})
+            if _ref is None:
+                _ref = resolve_ref((tdb.get(c["model"]) or {}).get("scored_trim") or "",
+                                   (tdb.get(c["model"]) or {}).get("trims") or [],
+                                   [x for x in cands if x.get("model") == c["model"]])[0]
+            c["_delta_base"] = dict(_ref) if _ref else None
+            c["_delta_base_basis"] = _basis
+    sel, meta = resolve_best_score_refs(cands, cfg, tdb=tdb)
+    changes = []
+    for c in cands:
+        m = c["model"]
+        t = sel.get(m)
+        if t is None:
+            continue
+        old = dict(c.get("trim") or {})
+        new = {"name": t.get("name"), "price": t.get("price")}
+        c["_scoring_ref_from"] = old
+        c["_scoring_ref_basis"] = "逐配置总分最高（BUG-186 裁决）"
+        c["trim"] = new
+        if old != new:
+            changes.append({"model": m, "from": old, "to": new})
+    meta.update({"total": len(cands), "resolved": len(sel),
+                 "changed": len(changes), "changes": changes})
+    return meta
 
 
 def selftest() -> int:

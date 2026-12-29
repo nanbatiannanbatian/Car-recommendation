@@ -221,6 +221,18 @@ def main():
     for _c in cands:
         _c["_value_pf_base"] = dict(_c.get("scores") or {})
 
+    # v10.86.0（BUG-186）：每车统一以逐配置总分最高配置为评分配置（确定性、内存态），
+    # 在 normalize_pool 后、规则增量前裁决；仅改 c["trim"] 唯一硬锚，不落盘。
+    from modules.engine import trim_annotate as _TA
+    _best_ref_report = _TA.apply_best_score_refs(cands, cfg)
+    if not _best_ref_report.get("converged"):
+        print("[评分配置] 警告：逐配置最高分固定点未在"
+              f"{_best_ref_report.get('rounds')} 轮内收敛，沿用末轮结果")
+    print(f"[评分配置] 逐配置最高分裁决：{_best_ref_report['resolved']}/"
+          f"{_best_ref_report['total']} 款，改锚 {_best_ref_report['changed']} 款，"
+          f"固定点 {_best_ref_report['rounds']} 轮"
+          f"{'收敛' if _best_ref_report['converged'] else '未收敛'}")
+
     # 固定锚点快照（v10.16.0）：子榜用全价位榜算好的榜内锚点，避免同车跨榜分数漂移。
     # 全价位榜自身没配 anchor_pool（或 --no-anchor-pool）→ 四个模块仍用本池现算。
     from modules.engine import anchor_pool as AP
@@ -1119,6 +1131,8 @@ def main():
     summary = {
         "category": a.category, "source": os.path.basename(a.candidates),
         "in": len(cands), "passed": 0, "dropped": 0, "sliders": custom,
+        # v10.86.0（BUG-186）：每车评分配置=逐配置最高分审计
+        "best_score_ref": _best_ref_report,
         "boards": {}, "tiers": {}, "review": {},
         # v10.20.0：全榜档位对照（只展示，判档结果仍以本榜 tiers 为准）
         "tier_crossboard": _cross_global,

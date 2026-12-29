@@ -206,6 +206,7 @@ CASES = [
     ("BUG-183", "三电仅电池主导、电机转速与电控集成零覆盖:峰值扭矩在trims库有14/28却未映射进spec,最大转速/额定功率/电驱效率/SiC/主动散热全池0覆盖→spec_from_trim全量透传+powertrain_rules分字段阈值与闸门(各≥60%才启用)+电机/电控组±0.5增量预算;全榜补采后扭矩28/28启用、其余未达标仅披露;报告与HTML同源展示三电三组与峰值扭矩", "v10.83.0"),
     ("BUG-184", "三电三组名义权重仅作披露不改变总分+有快充时高压平台标0分「不计分」却仍进逐项中位锚致15款集体误扣-0.2:rule_parts按文案过滤不计分占位项+三组按55/20/25逐车归一化加权融合进三电规则增量(缺组不扣分不稀释)+报告/HTML/SKILL口径同源", "v10.84.0"),
     ("BUG-185", "MG07评分配置锚610激光雷达版12.69(83.6分)系统性低估逐配置最高分845激光雷达版14.99(87.2分/宁德91kWh/800V):score_trim_overrides唯一可写裁决源显式切换+候选池/配置库/权威种子/事实库/报告HTML五处同源", "v10.85.0"),
+    ("BUG-186", "全量评分配置未锚逐配置最高分(28款19款错配):apply_best_score_refs统一改锚最高分+delta固定锚入池人工基准消除循环振荡+性价比delta对称分母+五处同源与幂等", "v10.86.0"),
 ]
 
 
@@ -6750,7 +6751,11 @@ def t185():
                encoding="utf-8").read()
     html = open(os.path.join(HERE, "runs", "midsedan_bev_202612_final", "榜单.html"),
                 encoding="utf-8").read()
-    assert "| 9 | **MG 07 纯电** | 845 激光雷达版" in rep or "845 激光雷达版 <sup>配</sup> | 14.99" in rep
+    # v10.86.0 校准：全量改锚后 MG07 名次随全池重排，可能退出前10主榜；
+    # 改为锁 trims.md 配置阶梯的同源展示（候选池价与逐配置表核价均 14.99）
+    tmd = open(os.path.join(HERE, "runs", "midsedan_bev_202612_final", "trims.md"),
+               encoding="utf-8").read()
+    assert "- 评分配置（榜单用的那一个）：**纯电 845 激光雷达版** ／候选池记 14.99 万，逐配置表核到 14.99 万" in tmd
     assert "845 激光雷达版" in html and "14.99" in html
     i = rep.find("评分配置口径冲突")
     assert i < 0 or "MG 07 纯电" not in rep[i:i + 180], "MG07 仍报评分配置口径冲突"
@@ -6761,6 +6766,70 @@ def t185():
     assert old and old["name"] == "纯电 610 激光雷达版"
     return ("MG07评分配置显式裁决为逐配置最高分845激光雷达版14.99/五处同源/"
             "权威种子与事实库同源/口径冲突名单移除/反向注入配置驱动")
+
+
+def t186():
+    """BUG-186：每辆车都要用逐配置总分最高的配置作为评分配置（v10.86.0）。
+
+    v10.85.0 只把 MG07 单点改锚 845 年版，全池仍有 19 款评分配置低于各自最高分。
+    泛化为全量规则时，delta 若跟着评分配置切换会形成「最高分取决于 ref、ref 又
+    取决于最高分」的循环（荣威D7 EV 两配置在激光雷达 +0.8 与价格残差打平时
+    2-周期振荡）。修法：逐配置总分固定锚入池人工基准（绝对属性，与评分配置解耦），
+    评分配置取一次 max 即唯一确定；性价比 delta 改用均值分母保证反对称。
+    锁死：①全池每车评分配置==逐配置最高分；②五处同源（指导价/ppw/规则参数/
+    逐配置表）；③幂等；④delta 反对称；⑤pipeline 接入顺序。
+    """
+    import copy
+    from modules.engine import leaderboard as L
+    from modules.engine import trim_annotate as TA
+    from modules.engine import value_residual as VR
+    from modules.engine import rule_adjust as RA
+    from modules.contracts.candidate_schema import normalize_pool
+    cfg = L.load_category("car_midsedan_allprice")
+    pool = json.load(open(os.path.join(HERE, "runs", "midsedan_bev_pool_202611.json"),
+                          encoding="utf-8"))
+    cands = normalize_pool(copy.deepcopy(pool["candidates"]))
+    for c in cands:
+        c["_value_pf_base"] = dict(c.get("scores") or {})
+    tdb = TA.load_trims()
+    base_ann = TA.annotate_all(cands, cfg)
+    meta = TA.apply_best_score_refs(cands, cfg, tdb=tdb)
+    assert meta["converged"] and meta["resolved"] == len(cands)
+    assert meta["changed"] >= 20, f"全量最高分裁决未生效: {meta['changed']}"
+    # 幂等：重复裁决不改配置、不改 delta 基准
+    snap = [(c["model"], dict(c["trim"])) for c in cands]
+    dbases = {c["model"]: copy.deepcopy(c.get("_delta_base")) for c in cands}
+    meta2 = TA.apply_best_score_refs(cands, cfg, tdb=tdb)
+    assert meta2["changed"] == 0 and [(c["model"], dict(c["trim"])) for c in cands] == snap
+    assert {c["model"]: c.get("_delta_base") for c in cands} == dbases
+    # 五处同源
+    ann = TA.annotate_all(cands, cfg)
+    pm = VR.scoring_price_map(cands, ann)
+    for c in cands:
+        m = c["model"]
+        best = base_ann[m]["best_trim"]
+        assert ann[m]["best_trim"] == best, f"{m} 最高分在换锚后翻转"
+        ref, basis = TA.resolve_score_ref(c, tdb.get(m) or {})
+        assert ref and ref["name"] == best, (m, (ref or {}).get("name"), best)
+        target = next(t for t in (tdb.get(m) or {}).get("trims") or []
+                      if t["name"] == best)
+        assert abs(pm[m] - target["price"]) < 0.005, (m, pm[m], target["price"])
+        spec = RA._spec_of(c, tdb)
+        if target.get("battery_kwh"):
+            assert spec.get("kwh") == target["battery_kwh"], (m, spec.get("kwh"))
+        assert abs(spec.get("price", 0) - target["price"]) < 0.005, (m, spec.get("price"))
+    # 性价比 delta 反对称：不依赖 ref 选择，杜绝 2-周期振荡
+    a = {"name": "A", "price": 12.38, "battery_kwh": 57.6}
+    b = {"name": "B", "price": 15.78, "battery_kwh": 57.6}
+    da = next((d["delta"] for d in TA.deltas_for(b, a) if d["dim"] == "value"), 0)
+    db = next((d["delta"] for d in TA.deltas_for(a, b) if d["dim"] == "value"), 0)
+    assert abs(da + db) < 1e-9, (da, db)
+    # 管线接入与顺序
+    pl = _read("modules/board/pipeline.py")
+    assert "_TA.apply_best_score_refs(cands, cfg)" in pl
+    assert pl.index("normalize_pool(cands)") < pl.index("apply_best_score_refs")
+    return (f"全池{len(cands)}款评分配置统一锚逐配置最高分(改锚{meta['changed']}款)/"
+            "固定入池delta基准消除循环/五处同源/幂等/反对称/管线接入")
 
 
 def t167():
@@ -7406,7 +7475,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185, t186]
 
 
 def run():

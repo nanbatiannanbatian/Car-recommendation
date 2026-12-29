@@ -151,8 +151,16 @@ def value_jumps(entry: dict) -> list[dict]:
 
 def build_ladder(entry: dict, cand: dict | None = None) -> dict:
     jumps = value_jumps(entry)
-    scored_ref = entry.get("scored_trim_ref")
-    ref_trim = next((t for t in entry["trims"] if t["name"] == scored_ref), None)
+    # v10.86.0（BUG-186）：评分配置统一由 resolve_score_ref 解析（候选池最高分配置），
+    # 不再盲信配置库人工维护的 scored_trim_ref 独立副本——否则主榜已改锚最高分、
+    # 这里仍拿旧人工 ref 比对，会误报 20 款「评分配置口径冲突」，且购买建议起点错配。
+    from modules.engine import trim_annotate as _TA
+    ref_trim, _basis = _TA.resolve_score_ref(cand, entry) if cand else (None, "")
+    if ref_trim is None:
+        scored_ref = entry.get("scored_trim_ref")
+        ref_trim = next((t for t in entry["trims"] if t["name"] == scored_ref), None)
+    else:
+        scored_ref = ref_trim.get("name")
     cand_trim = (cand or {}).get("trim") or {}
     cand_price = cand_trim.get("price") if isinstance(cand_trim, dict) else None
     mismatch = (ref_trim is not None and isinstance(cand_price, (int, float))

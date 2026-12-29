@@ -13,7 +13,7 @@ examples_en:
   - "Build a trustworthy ranking of EV sedans priced 15-20万"
   - "Compare crash test scores and battery specs of these two cars"
   - "Verify a model's official class and guide price"
-version: 10.85.0
+version: 10.86.0
 author: "nanbatiannanbatian"
 ---
 
@@ -453,6 +453,7 @@ python3 pipeline.py --category <categories/下的配置ID> \
 - **【铁律】候选池固化在 `categories/`**：出榜不引用 `runs/` 一次性文件；冷启动可从随包池复现。
 - **【铁律】电压/快充为必采字段**：不可只记车系级或留空；判断"真没有"前先查权威参数源。
 - **【口径】人工口径逐配置排名**：`base_scores`＝候选池人工车系 8 维分、`trim_deltas`＝配置客观差异（置信 high/medium），弃用从零算分作排名；`resolve_score_ref()` 是评分配置唯一解析入口（显式 `trim.price` 精确命中优先，不可用 `price_of()` 锚）。
+- **【口径】评分配置统一取逐配置最高分（v10.86.0 / BUG-186）**：出榜入口 `trim_annotate.apply_best_score_refs()` 把每车 `trim` 统一改锚该产品力逐配置总分最高的配置（确定性、无模型调用），主榜/指导价/ppw/逐配置表/三电事实表/报告 HTML 同源；逐配置 delta 固定锚入池人工基准（`_delta_base`），避免换锚后 delta 反转造成「最高分自相矛盾」；性价比 delta 用对称分母保证反对称。
 - **【能力】快充等效分钟**：10-80/30-80/10-70 三口径折算等效 10-80 分钟；单位识别 `min|分钟|minute`；三电 delta 按分钟数不按品牌。
 
 ### 二、证据采集与数据治理

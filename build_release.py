@@ -450,9 +450,8 @@ def trim_evolution(text: str) -> str:
     head = [
         "# 版本演进史（发布包精简版：v9.0.0 – v10.x 逐版要点）",
         "",
-        "> 本包只保留每个版本的**标题 + 第一句结论**及含活跃标识符的行，用于快速追溯"
-        "「这一版改了什么方向」。完整逐版细节（根因/方案/验收）见源码仓库的同一文件；"
-        "当前能力口径以 `SKILL.md` / `references/detail.md` 为准。",
+        "> 仅留全版本标题与活跃标识符索引；完整根因/方案/验收见源码仓库同文件，"
+        "当前口径以 `SKILL.md` / `references/detail.md` 为准。",
         "",
         "## 目录",
         "",
@@ -486,16 +485,19 @@ def trim_evolution(text: str) -> str:
     kept: list[str] = []
     recent = set()  # v10.83.0：仅留全版本标题＋活跃标识符短索引，守住 200KB 余量
     for idx, title in enumerate(titles):
-        # v10.84.0：标题截到 26 字（版本号+核心方向完整，段数不丢），
-        # 源码树完整版不动，仅 zip 内字节裁剪以守住 200KB 余量门槛。
-        kept.append(title[:26])
+        # v10.84.0：标题截到 26 字（版本号+核心方向完整，段数不丢）；
+        # v10.86.0：全量最高分口径新增代码/文档后余量降至 197KB，去掉标题尾部日期
+        # 并收紧至 18 字，版本号/全部版本段数/活跃标识符索引零损失，不放宽 200KB 门槛。
+        import re as _re_ev
+        _t = _re_ev.sub(r"（20\d{2}-\d{2}-\d{2}）\s*$", "", title.strip())
+        kept.append(_t[:18])
         if idx in recent and idx in firsts:
             kept.append(firsts[idx])
     kept.append("")
     kept.append("## 活跃标识符索引（完整说明见源码仓库同文件）")
     for k in _LIVE_IDS:
         if k in id_by_key:
-            kept.append(f"- `{k}`：{id_by_key[k]}")
+            kept.append(f"- `{k}`：{id_by_key[k][:10]}")
     out = "\n".join(head + kept).rstrip() + "\n"
     if len(out.encode("utf-8")) >= len(text.encode("utf-8")) * 0.5:
         fail(f"evolution 精简未生效（{len(out)} vs {len(text)} 字符），检查段落结构")
