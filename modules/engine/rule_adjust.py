@@ -103,17 +103,29 @@ def rule_parts(cands: list[dict], dim: str, new_rules: bool = False) -> dict:
     out: dict[str, list] = {}
     for c in cands:
         spec = _spec_of(c, trims_db)
-        out[c.get("model")] = (fn(spec, new_rules=new_rules)
-                               if dim in ("powertrain", "space") else fn(spec))
+        ps = (fn(spec, new_rules=new_rules)
+              if dim in ("powertrain", "space") else fn(spec))
+        # v10.84.0（BUG-184）：powertrain_parts 为满足单一账本/双计校验，
+        # 在「有快充数据」时仍返回 ("高压平台", 0.0, "...不计分（快充已单列...）")
+        # 作披露占位。若让它进入逐项中位锚，0 分相对中位会被扣 −0.2，等于惩罚
+        #「把快充参数公布全的车」，与本项「不计分」和「缺数据≠差」直接冲突。
+        # 按展示文案过滤占位项：规则唯一出处与双计校验契约不动，只修正中位锚输入边界。
+        if dim == "powertrain":
+            ps = [(n, v, t) for n, v, t in ps if "不计分" not in t]
+        out[c.get("model")] = ps
     return out
 
 
 def _powertrain_groups(c: dict, trims_db: dict, new_rules: bool = False,
-                       deltas: dict[str, float] | None = None) -> dict:
+                       deltas: dict[str, float] | None = None,
+                       weight: dict[str, float] | None = None,
+                       weight_coef: float = 1.0) -> dict:
     """三电规则项的子维度分组披露：电池 / 电机 / 电控。
 
     v10.83.0：给定时用组内预算缩放后的实际 `deltas` 求各组求和，保证披露与
     真正作用于总分的增量同源；`items` 同时带每项 delta 供复核。
+    v10.84.0（BUG-184）：过滤「不计分」披露占位项，与 rule_parts 中位锚同源；
+    附 `weight`/`weighted` 展示三组权重融合后的实际贡献。
     """
     from modules.engine import spec_score as SS
     try:
@@ -121,7 +133,8 @@ def _powertrain_groups(c: dict, trims_db: dict, new_rules: bool = False,
     except Exception:
         return {}
     out = {}
-    for name, items in g.items():
+    for name, raw_items in g.items():
+        items = [(n, v, t) for n, v, t in raw_items if "不计分" not in t]
         if not items:
             continue
         _items = []
@@ -129,12 +142,16 @@ def _powertrain_groups(c: dict, trims_db: dict, new_rules: bool = False,
             _d = (deltas or {}).get(n)
             _items.append({"name": n, "value": v, "text": t,
                            "delta": round(_d, 2) if _d is not None else None})
+        _sum = (round(sum((deltas or {}).get(n, 0.0) for n, _v, _t in items), 2)
+                if deltas is not None
+                else round(sum(v for _n, v, _t in items), 2))
+        _w = (weight or {}).get(name)
         out[name] = {
             "items": _items,
-            "sum": round(sum((deltas or {}).get(n, 0.0) for n, _v, _t in items), 2)
-                   if deltas is not None
-                   else round(sum(v for _n, v, _t in items), 2),
+            "sum": _sum,
             "nominal_weight": SS.POWERTRAIN_GROUP_WEIGHT.get(name),
+            "weight": round(_w, 3) if _w is not None else None,
+            "weighted": round(_sum * _w * weight_coef, 2) if _w is not None else None,
         }
     return out
 
@@ -205,7 +222,35 @@ def apply_rule_adjust(cands: list[dict], dims=DIMS, alpha=ALPHA, cap=CAP,
                     for item, d in dm.items():
                         if gmap.get(item, "电池") == g:
                             dm[item] = d * scale
-        adj = {m: sum(dm.values()) for m, dm in item_delta.items()}
+        # v10.84.0（BUG-184）：三电三组按名义权重（电池 .55 / 电机 .20 / 电控 .25）
+        # 加权融合进三电规则增量——此前三组简单相加且电池项数最多（5 vs 2 vs 1），
+        # 名义权重只是披露、不参与打分。**逐车**按该车有数据的组重归一化：
+        # 缺数据≠差，既不扣分，也不让全池仅 1 款有数据的组稀释/放大其余车；
+        # 乘有数据组数保持与原「组内求和」同量纲，不系统性削弱三电区分度。
+        gmap_all = {name: g for g, names in _SS.POWERTRAIN_GROUPS.items()
+                    for name in names}
+        raw_item_sum = {m: sum(dm.values()) for m, dm in item_delta.items()}
+        adj = {}
+        per_model_weights: dict[str, dict[str, float]] = {}
+        per_model_coef: dict[str, float] = {}
+        for m, dm in item_delta.items():
+            if dim != "powertrain":
+                adj[m] = sum(dm.values())
+                continue
+            gs: dict[str, float] = {}
+            for item, d in dm.items():
+                g = gmap_all.get(item, "电池")
+                gs[g] = gs.get(g, 0.0) + d
+            wsum = sum(_SS.POWERTRAIN_GROUP_WEIGHT.get(g, 0.0) for g in gs)
+            if wsum <= 0:
+                adj[m] = sum(dm.values())
+                continue
+            w = {g: _SS.POWERTRAIN_GROUP_WEIGHT.get(g, 0.0) / wsum for g in gs}
+            # w 已按有数据组归一化；再乘有数据组数保持与「组内求和」同量纲
+            coef = float(len(gs))
+            per_model_weights[m] = w
+            per_model_coef[m] = coef
+            adj[m] = sum(coef * w[g] * gs[g] for g in gs)
         detail: dict[str, dict] = {m: {} for m in parts}
         for m, dm in item_delta.items():
             for item, d in dm.items():
@@ -229,10 +274,14 @@ def apply_rule_adjust(cands: list[dict], dims=DIMS, alpha=ALPHA, cap=CAP,
             c.setdefault("rule_adjust", {})[dim] = {
                 "before": before, "after": after,
                 "adjust": round(total, 2),
-                "items_delta_sum": round(adj[m], 2),
+                "items_delta_sum": round(raw_item_sum.get(m, 0.0), 2),
                 "cap": cap, "alpha": alpha,
                 "items": detail[m],
             }
+            if dim == "powertrain" and m in per_model_weights:
+                c["rule_adjust"][dim]["group_weighted"] = True
+                c["rule_adjust"][dim]["group_weights"] = {
+                    k: round(v, 3) for k, v in per_model_weights[m].items()}
             # 三电维：按「电池 / 电机 / 电控」分组披露（v10.15.5 扩为三组）。
             # 用户诉求「电池在三电占比高，是不是要分开来」——分开后读者能看清
             # 这辆车是电池好还是补能快，而不是只看到一个笼统的「三电 8.5」。
@@ -241,7 +290,9 @@ def apply_rule_adjust(cands: list[dict], dims=DIMS, alpha=ALPHA, cap=CAP,
                 _g_deltas = {k: v.get("delta") for k, v in detail[m].items()
                              if isinstance(v.get("delta"), (int, float))}
                 groups = _powertrain_groups(c, _TB.load_trims(),
-                                            new_rules=enabled, deltas=_g_deltas)
+                                            new_rules=enabled, deltas=_g_deltas,
+                                            weight=per_model_weights.get(m),
+                                            weight_coef=per_model_coef.get(m, 1.0))
                 if groups:
                     c["rule_adjust"][dim]["groups"] = groups
             touched.append(m)

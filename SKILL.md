@@ -13,7 +13,7 @@ examples_en:
   - "Build a trustworthy ranking of EV sedans priced 15-20万"
   - "Compare crash test scores and battery specs of these two cars"
   - "Verify a model's official class and guide price"
-version: 10.83.0
+version: 10.84.0
 author: "nanbatiannanbatian"
 ---
 
@@ -464,7 +464,7 @@ python3 pipeline.py --category <categories/下的配置ID> \
 
 ### 三、评分公式与权重口径
 - **【铁律】销量权威回填 + 全榜值标 ≤上界**：出榜前逐月抓懂车帝三口径（纯电/插混/全部），纯电命中＝逐月中位，只全部榜命中＝车系合计上界（页面 ≤N 不参与分位）；差 ≥2 倍或 ≥3000 记 dispute。
-- **【口径】三电＝电池/电机/电控三组**：权重动态读 `cfg.dimensions`（纯电中型SUV 25%、跨能源榜 18%）；规则项按字段独立设 ≥60% 覆盖率闸门（`powertrain_rules.json` 可配 `min_coverage`），达标才进分、未达标只披露；当前峰值扭矩 28/28 启用，最大转速/额定功率/电驱效率/SiC/主动散热/电控集成度未达标不计分；电机/电控组增量受 ±0.5 组内预算约束，三组求和仅披露不改三电总分算法。
+- **【口径】三电＝电池/电机/电控三组**：权重动态读 `cfg.dimensions`（纯电中型SUV 25%、跨能源榜 18%）；规则项按字段独立设 ≥60% 覆盖率闸门（`powertrain_rules.json` 可配 `min_coverage`），达标才进分、未达标只披露；当前峰值扭矩 28/28 启用，最大转速/额定功率/电驱效率/SiC/主动散热/电控集成度未达标不计分；电机/电控组增量受 ±0.5 组内预算约束，三组按 55/20/25 归一化加权融合进三电规则增量（缺组重归一化），标「不计分」占位项不进中位锚。
 - **【能力】性价比＝同价位段价格残差法**：产品力（剔 value 与 holding_cost 后按权重归一）÷评分配置价＝ppw（账面效率，低价档天然更高，跨档可比）；固定价位档（≤15/15-20/20-25/>25 万）内 value＝8.0+clamp((ppw/本档 ppw 中位−1)×3,±1.5)，档内<3款回退全池中位，保值率不进此格；`value_residual.delta_for` 唯一公式，value 是档内相对分、跨档不可直比。
 - **【能力】电耗车重归一残差**：对(车重→电耗)回归取残差调整，避免冤枉重车；只调 powertrain 一维，缺数据回退中位兜底。
 - **【能力】三电软上限**：`spec_score.soft_ceiling` 唯一上限（渐近 9.5），规则/逐配置/主榜三链路共用，杜绝满分。

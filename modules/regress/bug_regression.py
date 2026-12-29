@@ -204,6 +204,7 @@ CASES = [
     ("BUG-181", "换电正向缓解被当作硬条件惩罚:verdicts查静态分/自带旧回退,analyze与形式统计把pt>0的缓解项误计为硬条件车并降档→判定改读实际hard条目(H3实际−4),仅downgrade或pt<0才降档/计惩罚,换电缓解独立绿标不降档;builder共享SWAP_ADVANTAGE及逐车字段,JS镜像与独立行为断言同步", "v10.82.0"),
     ("BUG-182", "MG07三电7.62/9.3口径分裂+18合1电控与168L前备箱规则零覆盖:with_config_scores/board_v2用best_trim(845版14.99万·9.3)覆盖主榜而指导价/ppw/逐配置锚610版12.69万·7.62→统一走resolve_score_ref评分配置五处同源;新增frunk_l/edrive_integration_n结构化字段与规则项+覆盖率闸门≥60%(当前8/28与2/28仅披露不计分),避免为单车定制加分", "v10.82.1"),
     ("BUG-183", "三电仅电池主导、电机转速与电控集成零覆盖:峰值扭矩在trims库有14/28却未映射进spec,最大转速/额定功率/电驱效率/SiC/主动散热全池0覆盖→spec_from_trim全量透传+powertrain_rules分字段阈值与闸门(各≥60%才启用)+电机/电控组±0.5增量预算;全榜补采后扭矩28/28启用、其余未达标仅披露;报告与HTML同源展示三电三组与峰值扭矩", "v10.83.0"),
+    ("BUG-184", "三电三组名义权重仅作披露不改变总分+有快充时高压平台标0分「不计分」却仍进逐项中位锚致15款集体误扣-0.2:rule_parts按文案过滤不计分占位项+三组按55/20/25逐车归一化加权融合进三电规则增量(缺组不扣分不稀释)+报告/HTML/SKILL口径同源", "v10.84.0"),
 ]
 
 
@@ -6604,6 +6605,92 @@ def t183():
             "报告与HTML同源三电三组+峰值扭矩/反向注入零覆盖自动关闭/事实表锚评分配置")
 
 
+def t184():
+    """BUG-184：三组名义权重仅披露 +「不计分」占位项被中位锚误扣（v10.84.0）。"""
+    import copy
+    from modules.engine import spec_score as SS
+    from modules.engine import rule_adjust as RA
+    from modules.engine import trim_board as TB
+    from modules.engine import leaderboard as LB
+    cands = json.load(open(os.path.join(HERE, "runs", "midsedan_bev_pool_202611.json"),
+                           encoding="utf-8"))["candidates"]
+    # ① powertrain_parts 契约不动：有快充时高压平台仍披露 0 分、不双计
+    parts = SS.powertrain_parts({"platform_v": 800, "charge_10_80_min": 12})
+    plat = next((x for x in parts if x[0] == "高压平台"), None)
+    assert plat and plat[1] == 0.0 and "不计分" in plat[2], parts
+    # ② 但「不计分」占位项不得进入 rule_adjust 逐项中位锚
+    staged = copy.deepcopy(cands)
+    RA.apply_rule_adjust(staged)
+    ras = {c["model"]: ((c.get("rule_adjust") or {}).get("powertrain") or {})
+           for c in staged}
+    in_anchor = sum(1 for ra in ras.values()
+                    if "高压平台" in (ra.get("items") or {}))
+    assert in_anchor <= 1, f"不计分占位项仍大面积进入中位锚: {in_anchor}/28"
+    # 反向探针：同一配置在 powertrain_parts 有高压平台、在 rule_parts 必须过滤
+    fake_db = {"探针车": {"trims": [{"name": "t", "price": 20.0,
+                                  "charge": "800V · 10–80% 约 12min",
+                                  "voltage_v": 800}]}}
+    probe = {"model": "探针车", "price": 20.0,
+             "trim": {"name": "t", "price": 20.0},
+             "scores": {"powertrain": 8.0}}
+    orig = TB.load_trims
+    TB.load_trims = lambda: fake_db
+    try:
+        sp = RA._spec_of(probe, fake_db)
+        assert any(n == "高压平台" for n, _v, _t in SS.powertrain_parts(sp)), sp
+        rp = RA.rule_parts([probe], "powertrain")["探针车"]
+        assert not any(n == "高压平台" for n, _v, _t in rp), rp
+    finally:
+        TB.load_trims = orig
+    # ③ 三组按 55/20/25 逐车归一化加权融合实际作用于三电增量
+    assert SS.POWERTRAIN_GROUP_WEIGHT == {"电池": 0.55, "电机": 0.20, "电控": 0.25}
+    weighted_cnt = 0
+    for m, ra in ras.items():
+        if not ra.get("group_weighted"):
+            continue
+        weighted_cnt += 1
+        w = ra.get("group_weights") or {}
+        assert abs(sum(w.values()) - 1.0) < 0.01, (m, w)
+        gs = ra.get("groups") or {}
+        if abs(ra["adjust"]) < (ra.get("cap") or 0.0) - 0.01:
+            wsum = sum((g or {}).get("weighted") or 0.0 for g in gs.values())
+            assert abs(wsum - ra["adjust"]) <= 0.03, (m, wsum, ra["adjust"])
+    assert weighted_cnt >= 20, weighted_cnt
+    # 合成双组样本：验证权重占比而非 1:1:1 简单相加；单组车不被其他组稀释
+    syn = [{"model": n, "trim": {"name": "t", "price": 20.0},
+            "scores": {"powertrain": 8.0, "space": 8.0}}
+           for n in ("双组车A", "双组车B", "单组车")]
+    fb = {"双组车A": {"trims": [{"name": "t", "price": 20.0, "battery_kwh": 100,
+                                "max_power_kw": 300, "max_torque_nm": 600}]},
+          "双组车B": {"trims": [{"name": "t", "price": 20.0, "battery_kwh": 80,
+                                "max_power_kw": 200, "max_torque_nm": 400}]},
+          "单组车": {"trims": [{"name": "t", "price": 20.0, "battery_kwh": 50}]}}
+    TB.load_trims = lambda: fb
+    try:
+        RA.apply_rule_adjust(syn, min_peers=2)
+    finally:
+        TB.load_trims = orig
+    by = {c["model"]: c for c in syn}
+    ra2 = by["双组车A"]["rule_adjust"]["powertrain"]
+    ra1 = by["单组车"]["rule_adjust"]["powertrain"]
+    g2 = ra2["groups"]
+    expect2 = ((2 / 0.75) * (0.55 * g2["电池"]["sum"] + 0.20 * g2["电机"]["sum"]))
+    assert abs(ra2["adjust"] - expect2) <= 0.03, (ra2["adjust"], expect2)
+    assert abs(ra1["adjust"] - ra1["groups"]["电池"]["sum"]) <= 0.03, ra1
+    # ④ 报告 / HTML / SKILL 口径同源
+    rep_md = LB.top_table(cands, json.load(open(str(paths.cat("car_midsedan_allprice.json")),
+                                              encoding="utf-8")),
+                          n=6, use_ci=False)["report"]
+    assert "按 55/20/25 加权入分" in rep_md and "不进入中位锚" in rep_md
+    html = open(os.path.join(HERE, "runs", "midsedan_bev_202612_final", "榜单.html"),
+                encoding="utf-8").read()
+    assert "电池 55% / 电机 20% / 电控 25%" in html and "不进中位锚" in html
+    skill = _read("SKILL.md")
+    assert "55/20/25" in skill and "不进中位锚" in skill
+    return ("不计分占位项不进中位锚(15款误扣-0.2根除)/三组55/20/25逐车归一化加权入分/"
+            "缺组不扣分不稀释/报告HTML SKILL口径同源/反向探针检出")
+
+
 def t167():
     """BUG-167：插补标记只做了主榜总分构成（v10.74.6）。
 
@@ -7247,7 +7334,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184]
 
 
 def run():

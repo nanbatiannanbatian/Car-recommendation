@@ -348,9 +348,9 @@ def trim_readme(text: str) -> str:
             # v10.83.0：当前版本说明只留「版本号＋标题＋验收」一行，
             # 详细根因/改动见 @references/evolution.md 与源码 README，守住 200KB 余量。
             if "**：" in cur and "验收：" in cur:
-                _head_part, _rest = cur.split("**：", 1)
-                _accept = "验收：" + _rest.rsplit("验收：", 1)[-1].rstrip()
-                cur = _head_part + "**：" + _accept
+                # v10.84.0：包内当前版本只留「版本号＋标题」，详细根因/改动/验收
+                # 见 @references/evolution.md（源码树 README 保留完整当前版本说明）。
+                cur = cur.split("**：", 1)[0] + "**"
             _head2.append(cur.rstrip() + "。历史版本要点见 `@references/evolution.md`，源码仓库有完整记录。")
         else:
             _head2.append(l)
@@ -482,11 +482,13 @@ def trim_evolution(text: str) -> str:
             body_first = True
         for k in _LIVE_IDS:
             if k in l and k not in id_by_key:
-                id_by_key[k] = l.strip()[:50]
+                id_by_key[k] = l.strip()[:16]
     kept: list[str] = []
     recent = set()  # v10.83.0：仅留全版本标题＋活跃标识符短索引，守住 200KB 余量
     for idx, title in enumerate(titles):
-        kept.append(title)
+        # v10.84.0：标题截到 26 字（版本号+核心方向完整，段数不丢），
+        # 源码树完整版不动，仅 zip 内字节裁剪以守住 200KB 余量门槛。
+        kept.append(title[:26])
         if idx in recent and idx in firsts:
             kept.append(firsts[idx])
     kept.append("")
