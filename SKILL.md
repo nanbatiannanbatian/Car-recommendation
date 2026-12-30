@@ -13,7 +13,7 @@ examples_en:
   - "Build a trustworthy ranking of EV sedans priced 15-20万"
   - "Compare crash test scores and battery specs of these two cars"
   - "Verify a model's official class and guide price"
-version: 10.86.3
+version: 10.86.4
 author: "nanbatiannanbatian"
 ---
 
@@ -454,7 +454,7 @@ python3 pipeline.py --category <categories/下的配置ID> \
 - **【铁律】电压/快充为必采字段**：不可只记车系级或留空；判断"真没有"前先查权威参数源。
 - **【口径】人工口径逐配置排名**：`base_scores`＝候选池人工车系 8 维分、`trim_deltas`＝配置客观差异（置信 high/medium），弃用从零算分作排名；`resolve_score_ref()` 是评分配置唯一解析入口（显式 `trim.price` 精确命中优先，不可用 `price_of()` 锚）。
 - **【口径】评分配置统一取逐配置最高分（v10.86.0 / BUG-186）**：出榜入口 `trim_annotate.apply_best_score_refs()` 把每车 `trim` 统一改锚该产品力逐配置总分最高的配置（确定性、无模型调用），主榜/指导价/ppw/逐配置表/三电事实表/报告 HTML 同源；逐配置 delta 固定锚入池人工基准（`_delta_base`），避免换锚后 delta 反转造成「最高分自相矛盾」；性价比 delta 用对称分母保证反对称。
-- **【口径】人工基准配置显式登记（v10.86.3 / BUG-188）**：候选池八维分只按「原评分配置」打过一次，`score_trim_overrides.json` 用 `scores_base_trim` 记原配置、建池脚本写 `_scores_base_trim`；`_delta_base` 优先取它（不再拿改锚后的 trim 当基准，否则新配置的 800V/大电池增量被抹掉）；性价比产品力快照 `_value_pf_base` 对齐评分配置自己的逐配置分（人工基准+配置增量，不含规则增量）。
+- **【口径】打分时配置与评分配置分离（v10.86.3/10.86.4 / BUG-188、BUG-189）**：候选池八维基准分只按「打分时配置」打过一次，**任何车**只要评分配置被改锚（覆盖表切换 / `apply_best_score_refs` 运行时改锚 / 人工订正 trim），都必须把逐配置 delta 的比较基准锚回打分时那个配置，否则新配置被当基准、配置增量整段抹掉（MG07 845 三电 9.31→8.0）。落地：建池脚本在改任何 trim 之前为**全池每款车**写 `_scores_base_trim`；`_base_trim_for` 回退链 `_scores_base_trim` → `_score_trim_override.from` → `resolve_score_ref`；`apply_best_score_refs` 运行时改锚若真换了 trim 立即补记 `_scores_base_trim`。覆盖表不再逐车型登记 `scores_base_trim`（`from` 即打分时配置）。性价比产品力快照 `_value_pf_base` 对齐评分配置自己的逐配置分（人工基准+配置增量，不含规则增量）。
 - **【能力】快充等效分钟**：10-80/30-80/10-70 三口径折算等效 10-80 分钟；单位识别 `min|分钟|minute`；三电 delta 按分钟数不按品牌。
 
 ### 二、证据采集与数据治理

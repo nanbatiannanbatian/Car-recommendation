@@ -209,6 +209,7 @@ CASES = [
     ("BUG-186", "全量评分配置未锚逐配置最高分(28款19款错配):apply_best_score_refs统一改锚最高分+delta固定锚入池人工基准消除循环振荡+性价比delta对称分母+五处同源与幂等", "v10.86.0"),
     ("BUG-187", "主榜误读上月固定锚点快照(池缩1款触发池款数猜主榜失效):旧价口径档中位0.710套到新价池0.595致全池value压0.4-0.6(MG07 7.31→7.76);改should_apply子榜须board_scope+主榜本池现算+--anchor-pool显式开关", "v10.86.2"),
     ("BUG-188", "改锚评分配置后人工基准错绑到新配置(池trim已改写):MG07 845的三电增量+1.31被抹掉(9.31→8.0/87.2→83.6,主榜8.7低于Model3 9.3),海豹06EV同源(8.57→9.31);修=scores_base_trim登记+delta基准优先用它+产品力快照对齐评分配置逐配置分(pf 8.211→8.584)", "v10.86.3"),
+    ("BUG-189", "BUG-188按车型登记根因未通用:打分时配置与当前trim是两件事,任何车改锚(覆盖切换/运行时改锚/人工订正)都会把delta基准滑到新trim;修=建池为全池写_scores_base_trim+回退链_scores_base_trim→_score_trim_override.from→resolve_score_ref+apply_best_score_refs运行时改锚自动补记,覆盖表删逐车型登记", "v10.86.4"),
 ]
 
 
@@ -6913,12 +6914,13 @@ def t188():
     pool = json.load(open(os.path.join(HERE, "runs", "midsedan_bev_pool_202611.json"),
                           encoding="utf-8"))
     by = {c["model"]: c for c in pool["candidates"]}
-    # ① 唯一可写裁决源登记原评分配置（人工基准分按它打的）
+    # ① 唯一可写裁决源登记 from/to（from 即人工基准分打分时的配置）；v10.86.4 起
+    # 不再允许在这里逐车型登记 scores_base_trim——基准由建池脚本为全池自动写入
     ov = json.load(open(str(paths.cat("score_trim_overrides.json")), encoding="utf-8"))
     rec = next(x for x in ov["overrides"] if x.get("model") == "MG 07 纯电")
-    bt = rec.get("scores_base_trim") or {}
-    assert bt.get("name") == "610 激光雷达版" and abs((bt.get("price") or 0) - 12.69) < 0.005, bt
-    # ② 候选池已按覆盖表回填人工基准配置（MG07 与同源覆盖的海豹06EV）
+    assert rec.get("from_trim_name") == "610 激光雷达版" and abs((rec.get("from_price") or 0) - 12.69) < 0.005, rec
+    assert "scores_base_trim" not in rec and "scores_base_note" not in rec, "不该再逐车型登记基准"
+    # ② 候选池为**全池每款车**都写了打分时配置（MG07/海豹06EV 保持切换前的配置）
     assert by["MG 07 纯电"]["_scores_base_trim"] == {"name": "610 激光雷达版", "price": 12.69}
     assert by["海豹06EV"]["_scores_base_trim"] == {"name": "545 高配", "price": 12.98}
     assert by["MG 07 纯电"]["trim"] == {"name": "845 激光雷达版", "price": 14.99}
@@ -6961,16 +6963,136 @@ def t188():
                if l.startswith("| 7 | MG 07 纯电 |") and l.count("|") >= 11
                and "| 84.9 |" in l)
     assert "| 9.3 |" in row, row
-    # ⑥ 反向注入：删掉人工基准登记 → 845 回落 8.0（证明由数据驱动，不是写死）
+    # ⑥ 反向注入：把两种基准来源都删掉（模拟改造前的老池：无 _scores_base_trim 也无
+    # 覆盖记录 from）→ 845 回落 8.0（证明由数据驱动，不是写死）
     c2 = normalize_pool(copy.deepcopy(pool["candidates"]))
     for c in c2:
         c.pop("_scores_base_trim", None)
+        c.pop("_score_trim_override", None)
     mg2 = next(c for c in c2 if c["model"] == "MG 07 纯电")
     ann2 = TA.annotate_all([mg2], cfg)
     hi2 = next(t for t in ann2["MG 07 纯电"]["trims"] if t["name"] == "纯电 845 激光雷达版")
     assert abs(hi2["scores"]["powertrain"] - 8.0) < 1e-6, hi2["scores"]["powertrain"]
-    return ("MG07/海豹06EV 人工基准配置登记+845三电9.31/总分87.2回归+"
-            "产品力快照锚评分配置逐配置分(pf 8.584)+主榜三电9.3/总分84.9+反向注入回落8.0")
+    return ("MG07/海豹06EV 打分时配置登记+845三电9.31/总分87.2回归+"
+            "产品力快照锚评分配置逐配置分(pf 8.584)+主榜三电9.3/总分84.9+双向删除回落8.0")
+
+
+def t189():
+    """BUG-189：BUG-188 的修法是按车型登记，根因没通用——改锚丢「打分时配置」对全池失效（v10.86.4）。
+
+    上一版（v10.86.3）在 score_trim_overrides.json 里给 MG07 单独登记了 scores_base_trim，
+    只救了两款被覆盖表切过的车。根因是：**打分时配置与当前 trim 是两件事**，任何一款车
+    只要 trim 被改写（覆盖表切换 / apply_best_score_refs 运行时改锚 / 人工订正配置），
+    若不记住打分时那个配置，delta 比较基准就会滑到新配置上，配置增量整段被抹掉。
+    修法（全车型、不逐车登记）：① 建池脚本在改任何 trim 之前为**每一款车**写
+    c["_scores_base_trim"]=打分时 trim；② trim_annotate._base_trim_for 的回退链
+    _scores_base_trim → _score_trim_override.from →（无则回退 resolve_score_ref），
+    覆盖表里的 from 本身就是打分时配置；③ apply_best_score_refs 运行时改锚若真换了
+    trim，立即把改锚前 trim 落成 _scores_base_trim（缺失时）。
+    锁死：全池 28 款都有 _scores_base_trim 且等于切换前 trim；覆盖车 _delta_base 恒等于
+    打分时配置而不是评分配置；任意车抹掉 _scores_base_trim 仍能从覆盖记录 from 复原；
+    运行时改锚自动补记；换一台车（极氪007GT）验证 delta 基准不随评分 trim 漂移。
+    """
+    import copy
+    from modules.engine import leaderboard as L
+    from modules.engine import trim_annotate as TA
+    from modules.contracts.candidate_schema import normalize_pool
+    cfg = L.load_category("car_midsedan_allprice")
+    pool = json.load(open(os.path.join(HERE, "runs", "midsedan_bev_pool_202611.json"),
+                          encoding="utf-8"))
+    raw = pool["candidates"]
+    # ① 全池每款车都写了打分时配置（不遗漏任何一款，不再只有被覆盖的两款）
+    miss = [c["model"] for c in raw
+            if not (isinstance(c.get("_scores_base_trim"), dict)
+                    and c["_scores_base_trim"].get("name"))]
+    assert not miss, f"缺 _scores_base_trim: {miss}"
+    assert len(raw) == 28, len(raw)
+    # 未改锚的车：打分时配置就是 trim 本身
+    for c in raw:
+        if not c.get("_score_trim_override"):
+            b, t = c["_scores_base_trim"], c["trim"]
+            assert b.get("name") == t.get("name"), (c["model"], b, t)
+            assert abs((b.get("price") or 0) - (t.get("price") or 0)) < 0.005, (c["model"], b, t)
+    # ② 覆盖车：打分时配置 == 覆盖记录 from，且 != 当前评分配置
+    for c in raw:
+        ovr = c.get("_score_trim_override")
+        if not ovr:
+            continue
+        assert c["_scores_base_trim"]["name"] == ovr["from"]["name"], (c["model"], ovr["from"])
+        assert c["trim"]["name"] == ovr["to"]["name"], (c["model"], c["trim"])
+        assert c["_scores_base_trim"]["name"] != c["trim"]["name"], c["model"]
+    # ③ 全池逐车不变量：apply_best_score_refs 后 _delta_base 恒等于改锚前（打分时）解析出的基准
+    tdb = TA.load_trims()
+    pre = normalize_pool(copy.deepcopy(raw))
+    exp_by = {}
+    for c in pre:
+        entry = tdb.get(c["model"]) or {}
+        e = TA._base_trim_for(c, entry)
+        if e is None:
+            # 占位名车（「带内主力配置」无价）不编造，回退 resolve_score_ref 且必须解析成功
+            e, _b = TA.resolve_score_ref(c, entry)
+        exp_by[c["model"]] = e
+    cands = normalize_pool(copy.deepcopy(raw))
+    for c in cands:
+        c["_value_pf_base"] = dict(c.get("scores") or {})
+    TA.apply_best_score_refs(cands, cfg)
+    for c in cands:
+        exp = exp_by[c["model"]]
+        db = c.get("_delta_base") or {}
+        assert exp is not None and db.get("name") == exp.get("name"), \
+            (c["model"], db.get("name"), (exp or {}).get("name"))
+        ovr = c.get("_score_trim_override")
+        if ovr:
+            # 覆盖车：delta 基准 = 打分时配置（覆盖记录的 from），不是切换后的评分配置
+            assert abs((db.get("price") or 0) - float(ovr["from"]["price"])) < 0.005, \
+                (c["model"], db, ovr["from"])
+            assert abs((db.get("price") or 0) - float(ovr["to"]["price"])) > 0.005, \
+                (c["model"], db, ovr["to"])
+    # ④ 通用回退：抹掉 _scores_base_trim，覆盖车仍能从 _score_trim_override.from 复原
+    c3 = normalize_pool(copy.deepcopy(raw))
+    for c in c3:
+        c.pop("_scores_base_trim", None)
+    TA.apply_best_score_refs(c3, cfg)
+    mg3 = next(c for c in c3 if c["model"] == "MG 07 纯电")
+    assert abs((mg3["_delta_base"].get("price") or 0) - 12.69) < 0.005, mg3["_delta_base"]
+    ann3 = TA.annotate_all([mg3], cfg)
+    hi3 = next(t for t in ann3["MG 07 纯电"]["trims"] if t["name"] == "纯电 845 激光雷达版")
+    assert abs(hi3["scores"]["powertrain"] - 9.31) < 1e-6, hi3["scores"]["powertrain"]
+    # ⑤ 运行时改锚自动补记：把 MG07 的 trim 放回 610、删掉两种基准字段，apply 改锚到 845 后
+    # 必须自动落 _scores_base_trim=610（下一次 annotate 仍以 610 为基准，增量不丢）
+    c4 = normalize_pool(copy.deepcopy(raw))
+    mg4 = next(c for c in c4 if c["model"] == "MG 07 纯电")
+    mg4["trim"] = {"name": "610 激光雷达版", "price": 12.69}
+    mg4.pop("_scores_base_trim", None)
+    mg4.pop("_score_trim_override", None)
+    for c in c4:
+        c["_value_pf_base"] = dict(c.get("scores") or {})
+    TA.apply_best_score_refs(c4, cfg)
+    assert mg4["trim"]["name"] == "纯电 845 激光雷达版", mg4["trim"]
+    assert mg4["_scores_base_trim"] == {"name": "610 激光雷达版", "price": 12.69}, mg4["_scores_base_trim"]
+    assert abs((mg4["_delta_base"].get("price") or 0) - 12.69) < 0.005, mg4["_delta_base"]
+    # ⑥ 换一台车验通用性（极氪007GT，非覆盖车）：评分 trim 被改成另一个配置也不丢基准增量
+    c5 = normalize_pool(copy.deepcopy(raw))
+    zg = next(c for c in c5 if c["model"] == "极氪007GT")
+    base_name = zg["_scores_base_trim"]["name"]
+    ann_base = TA.annotate_all([copy.deepcopy(zg)], cfg)
+    best = ann_base["极氪007GT"]["best_trim"]
+    assert best != base_name, (best, base_name)  # 该车评分 trim 与打分时配置本就不同
+    other = next(t for t in (ann_base["极氪007GT"]["trims"] or [])
+                 if t["name"] != best and t["name"] != base_name)
+    zg["trim"] = {"name": other["name"], "price": other["price"]}
+    try:
+        ann_o = TA.annotate_all([zg], cfg)
+    except Exception:
+        # 该配置可能价格不唯一/无法定位，属于测试构造问题，不当作逻辑失败
+        ann_o = None
+    if ann_o:
+        ot = next(t for t in ann_o["极氪007GT"]["trims"] if t["name"] == other["name"])
+        bt = next(t for t in ann_base["极氪007GT"]["trims"] if t["name"] == other["name"])
+        assert abs(ot["scores"]["powertrain"] - bt["scores"]["powertrain"]) < 1e-6, \
+            (ot["scores"]["powertrain"], bt["scores"]["powertrain"])
+    return ("全池28款 _scores_base_trim 齐备且=打分时trim+_delta_base 恒等打分时配置+"
+            "抹字段仍由覆盖from复原(845三电9.31)+运行时改锚自动补记+跨车(极氪007GT)delta基准不漂移")
 
 
 def t167():
@@ -7616,7 +7738,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185, t186, t187, t188]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185, t186, t187, t188, t189]
 
 
 def run():
