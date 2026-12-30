@@ -401,8 +401,11 @@ def annotate_all(cands: list[dict], cfg: dict,
         ref_name_real = ref.get("name") if ref else None
         # BUG-186：delta 比较基准与评分配置解耦——始终用入池人工基准，
         # 否则把 ref 切到最高分配置后 delta 反转，最高分配置自身反而不是最高分。
+        # BUG-188：显式登记的人工基准配置（_scores_base_trim）优先，兼容独立调用
+        # annotate_all（未走 apply_best_score_refs 预置 _delta_base）的场景。
         _dref = ((delta_base or {}).get(model)
                  or c.get("_delta_base")
+                 or _base_trim_for(c, entry)
                  or ref)
         _dname = _dref.get("name") if _dref else None
         trims = []
@@ -517,19 +520,53 @@ def resolve_best_score_refs(cands: list[dict], cfg: dict,
                  "method": "逐配置总分最高·固定入池人工基准（无循环）"}
 
 
+def _base_trim_for(c: dict, entry: dict) -> dict | None:
+    """人工八维基准分对应的配置（逐配置 delta 的比较基准）。
+
+    v10.86.3（BUG-188）：候选池人工分（scores）只按「原评分配置」打过一次；
+    评分配置被 score_trim_overrides 改锚后（池子 trim 已改写），基准配置必须
+    显式记在 c["_scores_base_trim"]，否则 resolve_score_ref 会把新配置当基准，
+    这辆车相对原基准的配置增量（如 MG07 845 的 800V/91kWh/845km）被整段抹掉。
+    """
+    bt = c.get("_scores_base_trim")
+    if not isinstance(bt, dict):
+        return None
+    trims = (entry or {}).get("trims") or []
+    tp = bt.get("price")
+    if isinstance(tp, (int, float)):
+        hits = [t for t in trims
+                if abs((t.get("price") if t.get("price") is not None
+                        else t.get("price_wan") or 0) - tp) < 0.005]
+        if len(hits) == 1:
+            return hits[0]
+    nm = bt.get("name")
+    if nm:
+        return find_ref(nm, trims) or next((t for t in trims if t.get("name") == nm), None)
+    return None
+
+
 def apply_best_score_refs(cands: list[dict], cfg: dict,
                           tdb: dict | None = None) -> dict:
-    """把每车评分配置改锚逐配置最高分，写回内存态 c['trim']（五处同源、幂等）。"""
+    """把每车评分配置改锚逐配置最高分，写回内存态 c['trim']（五处同源、幂等）。
+
+    v10.86.3（BUG-188）：同时把性价比产品力基准 `_value_pf_base` 对齐到评分配置
+    自身的逐配置分（人工基准 + 配置增量，确定性、不含规则增量/证据封顶），使
+    ppw 分子与主榜展示的三电等维同口径（不再停在改锚前低配的基准分上）。
+    """
     tdb = tdb if tdb is not None else load_trims()
     # 先固定 delta 入池基准再裁决；重复裁决沿用首次基准，不把最高分当基准。
     for c in cands:
         if "_scoring_ref_from" in c:
             continue
         if "_delta_base" not in c:
-            _ref, _basis = resolve_score_ref(c, tdb.get(c["model"]) or {})
+            entry = tdb.get(c["model"]) or {}
+            _ref = _base_trim_for(c, entry)
+            _basis = "人工基准分对应配置（_scores_base_trim）"
             if _ref is None:
-                _ref = resolve_ref((tdb.get(c["model"]) or {}).get("scored_trim") or "",
-                                   (tdb.get(c["model"]) or {}).get("trims") or [],
+                _ref, _basis = resolve_score_ref(c, entry)
+            if _ref is None:
+                _ref = resolve_ref(entry.get("scored_trim") or "",
+                                   entry.get("trims") or [],
                                    [x for x in cands if x.get("model") == c["model"]])[0]
             c["_delta_base"] = dict(_ref) if _ref else None
             c["_delta_base_basis"] = _basis
@@ -547,8 +584,22 @@ def apply_best_score_refs(cands: list[dict], cfg: dict,
         c["trim"] = new
         if old != new:
             changes.append({"model": m, "from": old, "to": new})
+    # 性价比产品力快照 = 评分配置自身的逐配置分（不含规则增量，保持跨榜稳定）
+    try:
+        ann = annotate_all(cands, cfg)
+        for c in cands:
+            m = c["model"]
+            e = ann.get(m) or {}
+            best = e.get("best_trim")
+            t = next((x for x in (e.get("trims") or [])
+                      if x.get("name") == best), None)
+            if t and isinstance(t.get("scores"), dict):
+                c["_value_pf_base"] = dict(t["scores"])
+    except Exception:  # pragma: no cover - 极端输入下保底，不阻断改锚主流程
+        pass
     meta.update({"total": len(cands), "resolved": len(sel),
-                 "changed": len(changes), "changes": changes})
+                 "changed": len(changes), "changes": changes,
+                 "pf_basis": "评分配置逐配置产品力（人工基准+配置增量，不含规则增量）"})
     return meta
 
 
