@@ -15,7 +15,7 @@ examples_en:
   - "How good is the Denza Z? Compare it with same-class rivals and say if it's worth buying"
   - "Compare crash test scores and battery specs of these two cars"
   - "Verify a model's official class and guide price"
-version: 10.88.1
+version: 10.88.2
 author: "nanbatiannanbatian"
 ---
 

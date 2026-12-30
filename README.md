@@ -1,7 +1,7 @@
 # Car recommendation
 
 > 可信购车榜单引擎：口径闸门 / MCDA 稳健性检验 / 10 维打分统一榜 / 总候选池 / 多源交叉核验 / 证据分层 / 历史回测。
-> 无模型调用，同一输入必得同一输出。当前版本 **v10.88.1**（新增**单车评价器**：问「腾势Z怎么样」→ 同级对照 + 各自优缺点 + 值不值得买，未入池的车只给事实不给假结论；并修打包门禁在中文 Windows 上因编码问题一直崩、`EXCLUDE_GLOBS` glob 语义失效导致备份文件可能静默进包、包内 `social_signals` 缺依赖断链）；v10.88.1 把 MCDA 对拍工具 `verify_mcda` 从空转修实（品类自动识别 + MOORA/PROMETHEE/SPOTIS 参考调用适配 + 常数列披露 + `bug_regression::t192` 回归）。历史要点见 `@references/evolution.md`。
+> 无模型调用，同一输入必得同一输出。当前版本 **v10.88.2**（新增**单车评价器**：问「腾势Z怎么样」→ 同级对照 + 各自优缺点 + 值不值得买，未入池的车只给事实不给假结论；并修打包门禁在中文 Windows 上因编码问题一直崩、`EXCLUDE_GLOBS` glob 语义失效导致备份文件可能静默进包、包内 `social_signals` 缺依赖断链）；v10.88.1 把 MCDA 对拍工具 `verify_mcda` 从空转修实（品类自动识别 + MOORA/PROMETHEE/SPOTIS 参考调用适配 + 常数列披露 + `bug_regression::t192` 回归）；v10.88.2 起 `summary.json` 落盘 `final_scores`（与主表同源的逐车最终分快照，只读披露，`verify_mcda --summary` 直读；BUG-193）。历史要点见 `@references/evolution.md`。
 
 ## 这是什么
 WorkBuddy 用户级 skill。核心是「车型排行榜全链路」：按需搜榜入池→取数→闸门→8 维打分→稳健性→三档→审查→报告，

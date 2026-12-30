@@ -958,7 +958,9 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     if a.selftest:
-        e = selftest()
+        e, notes = run_selftest()
+        for n in notes:
+            print(f"[vehicle_review] selftest 提示：{n}")
         print("[vehicle_review] selftest", "PASS" if not e else "FAIL")
         for x in e:
             print(" -", x)
@@ -986,16 +988,23 @@ def main(argv=None) -> int:
 
 
 # ------------------------------------------------------------------ 自检
-def selftest() -> list[str]:
-    """自检：口径不变式。失败返回问题列表（空 = 通过）。"""
+def run_selftest() -> tuple[list[str], list[str]]:
+    """自检：口径不变式。返回 (错误列表, 提示列表)。错误为空 = 通过。
+
+    新装包是「零 JSON」态：没有主池、没有销量索引 → 依赖数据的断言**跳过**而不是
+    判 FAIL（跳过不是失败；否则装完包一跑 selftest 就红）。
+    """
     errs: list[str] = []
+    notes: list[str] = []
     pool = load_pool()
     cars = pool.get("cars") or []
     if not cars:
-        return ["主池为空/不可读，自检跳过"]
-    cfg, _note = load_cfg(pool)
+        notes.append("本地无打分主池（新装包零 JSON 态）：跳过依赖数据的断言")
+        return errs, notes
+    cfg, cfg_note = load_cfg(pool)
     if cfg is None:
-        return ["口径配置读不到，自检跳过"]
+        notes.append(f"口径配置读不到（{cfg_note}）：跳过依赖口径的断言")
+        return errs, notes
 
     # 1) 名称解析：精确命中
     c0 = cars[0]
@@ -1049,7 +1058,12 @@ def selftest() -> list[str]:
         render_markdown(review(c0.get("model"), pool=pool))
     except Exception as e:
         errs.append(f"渲染异常：{e}")
-    return errs
+    return errs, notes
+
+
+def selftest() -> list[str]:
+    """兼容入口：只返回错误列表（空 = 通过）。"""
+    return run_selftest()[0]
 
 
 if __name__ == "__main__":

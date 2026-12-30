@@ -1327,6 +1327,22 @@ def main():
         passed = L.with_config_scores(passed, cfg) if not a.no_config_anchor else passed
         parts.append(L.top_table(passed, cfg, wv, 10, band=_band)["report"])
         parts.append("")
+        # v10.88.2（BUG-193 根因）：出榜期算出的最终 dim 分（reliability/quality/规则增量/证据封顶后）
+        # 只存在于内存 cands，候选池 JSON 里是入池时的旧分（reliability 全 None）。任何复算/对拍/
+        # 审计工具读候选池拿到的都不是「最终评分矩阵」。此处把最终矩阵随 summary 落盘（机读、只读披露，
+        # 不改任何分数），verify_mcda --summary 直读它。字段名固定 final_scores。
+        try:
+            _snap = L.score_rows(passed, cfg, wv)
+            summary.setdefault("final_scores", {})[label] = [
+                {"model": r.get("model"), "total": r.get("total"),
+                 "adjust": r.get("adjust", 0.0),
+                 "scores": {k: round(float(v), 3) for k, v in (r.get("scores") or {}).items()
+                            if isinstance(v, (int, float))},
+                 "missing_dims": r.get("missing_dims") or []}
+                for r in _snap]
+        except Exception as _ex:  # 快照失败不阻断出榜，但必须留痕
+            print(f"[final_scores 快照] 失败（不影响出榜）：{type(_ex).__name__}: {_ex}")
+            summary.setdefault("final_scores_error", f"{type(_ex).__name__}: {_ex}")
         _tier = L.tier_report(passed, cfg, wv, label, airbag_gate=a.airbag_gate,
                               crash_gate=a.crash_gate, crossboard=_cross_global)
         parts.append(_tier["report"])

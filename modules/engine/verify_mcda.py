@@ -148,6 +148,50 @@ def real_matrix(cands_path=None, category=None):
             "unknown": best.get("unknown") or []}
 
 
+def matrix_from_summary(summary_path, board_label=None):
+    """从 pipeline 落盘的 summary.json 的 final_scores 读「最终评分矩阵」（v10.88.2）。
+
+    候选池 JSON 存的是入池人工分（reliability 等出榜期计算维是 None），不是最终矩阵；
+    pipeline 自 v10.88.2 起把逐车最终分（含 reliability/quality/规则增量/证据封顶后）
+    写进 summary["final_scores"][label]。本函数按该快照组矩阵，返回结构与 real_matrix 一致。
+    """
+    s = json.load(open(summary_path, encoding="utf-8"))
+    fs = s.get("final_scores") or {}
+    if not fs:
+        raise SystemExit("summary 无 final_scores（该 run 早于 v10.88.2 或快照失败），改用 --candidates")
+    label = board_label or max(fs, key=lambda k: len(fs[k]))
+    rows = fs[label]
+    cid = s.get("category") or ""
+    cfg = L.load_category(cid) if cid else None
+    if cfg is None:
+        raise SystemExit(f"summary 缺 category，无法加载权重：{summary_path}")
+    dims = [d.get("key") for d in cfg["dimensions"]]
+    names = [r.get("model") for r in rows]
+    M = np.full((len(rows), len(dims)), np.nan, dtype=float)
+    for i, r in enumerate(rows):
+        sc = r.get("scores") or {}
+        for j, k in enumerate(dims):
+            if isinstance(sc.get(k), (int, float)):
+                M[i, j] = float(sc[k])
+    imputed = []
+    for i in range(len(rows)):
+        if np.isnan(M[i]).any():
+            imputed.append(names[i])
+            for j in range(len(dims)):
+                if np.isnan(M[i, j]):
+                    col = M[:, j]
+                    M[i, j] = float(np.nanmedian(col)) if np.isfinite(col).any() else 5.0
+    types_str = ["benefit"] * len(dims)
+    types_num = np.ones(len(dims), dtype=float)
+    w = np.array([float(d.get("weight") or 0) for d in cfg["dimensions"]], dtype=float)
+    w = w / w.sum()
+    nondeg = (M.max(axis=0) - M.min(axis=0)) > 1e-12
+    return {"path": summary_path, "cid": cid, "cfg": cfg, "board": label, "names": names,
+            "M": M, "w": w, "types_str": types_str, "types_num": types_num, "dims": dims,
+            "nondeg": nondeg, "imputed": imputed, "unknown": [],
+            "totals": {r.get("model"): r.get("total") for r in rows}}
+
+
 def spearman_tau(a, b):
     a = np.asarray(a, dtype=float)
     b = np.asarray(b, dtype=float)
@@ -249,9 +293,10 @@ def ours_scores(M, w, types_str):
     }
 
 
-def run(cands_path=None, category=None, n_random=0, out_path=None, verbose=True):
+def run(cands_path=None, category=None, n_random=0, out_path=None, verbose=True, summary_path=None):
     """对拍主流程；返回 {"results": [...], "skipped": [...], "meta": {...}, "md": str}。"""
-    info = real_matrix(cands_path, category)
+    info = (matrix_from_summary(summary_path) if summary_path
+            else real_matrix(cands_path, category))
     names, M, w = info["names"], info["M"], info["w"]
     types_str, types_num = info["types_str"], info["types_num"]
     dropped = [d for d, keep in zip(info["dims"], info["nondeg"]) if not keep]
@@ -325,10 +370,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--random", type=int, default=0, help="附加 N 个随机矩阵压力测试")
     ap.add_argument("--candidates", help="候选池 json（缺省自动取 runs/ 最近 json）")
+    ap.add_argument("--summary", help="pipeline 产物 summary.json：直读 final_scores 最终矩阵（含 reliability/quality）")
     ap.add_argument("--category", help="显式指定品类 id（缺省自动识别）")
     ap.add_argument("--out", help="报告输出路径（缺省 runs/_verify_mcda.md）")
     a = ap.parse_args()
-    res = run(a.candidates, a.category, a.random, a.out)
+    res = run(a.candidates, a.category, a.random, a.out, summary_path=a.summary)
     sys.exit(1 if (res["n_bad"] or res["skipped"]) else 0)
 
 

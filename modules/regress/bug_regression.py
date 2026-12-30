@@ -213,6 +213,7 @@ CASES = [
     ("BUG-190", "销量索引级别join只按canon(name)精确匹配:省品牌前缀/英文品牌写法(Model Y/ZEEKR 7X/ID.AURA T6/宋L EV/海狮07EV)落空被当未核验,202611纯电SUV少5款(含月销3.5万Model Y);修=_level_keys三级兑底(canon(name)→canon(brand+name)→brand_latin_alias替换后再拼,别名配置化)+query/export_csv共用_lookup_level", "v10.87.0"),
     ("BUG-191", "内置品类BUILTIN是唯一可写源但categories/镜像无一致性校验:改镜像label/as_of/caveats/anchor静默不生效(报告仍写2026-10·21款),car_ev gates白名单与car_midsedan_allprice维度权重历史漂移无人发现;修=board/builtin_mirror.write_mirrors幂等回写+--sync-mirrors同步12品类镜像+load_category返回BUILTIN本体", "v10.87.0"),
     ("BUG-192", "MCDA对拍工具verify_mcda空转:写死car_ev(7维)给midsuv候选池(9维)对拍→reliability/quality被当缺维插补;moora缺成本列/promethee偏好函数传错(pymcdm vshape忽略q,应为vshape_2)/spotis bounds形状错三方法必抛错被静默跳过;常数列致vikor抛错;且从未接回归→修=detect_category从池自动识别品类+--category可显式指定+三方法适配修正+常数列剔除披露+bug_regression::t192锁死", "v10.88.1"),
+    ("BUG-193", "出榜最终分不回写:reliability/quality/规则增量/证据封顶只在pipeline内存cands里,summary与候选池都不存逐车最终分,复算/对拍读候选池得到入池旧分(reliability全None被中位数插补,13%权重维失真);修=pipeline把L.score_rows(passed,cfg,wv)最终分落进summary[final_scores][label](只读披露不改分,失败写final_scores_error留痕)+verify_mcda --summary直读+bug_regression::t193锁死", "v10.88.2"),
 ]
 
 
@@ -7920,8 +7921,53 @@ def t192():
     return "自动识别 car_midsuv_bev/8 方法全跑 τ≥0.99/常数列披露/全 benefit 合成矩阵全过/car_ev 缺维可点名"
 
 
+def t193():
+    """BUG-193：出榜最终分不回写，对拍/复算读到的不是最终矩阵（v10.88.2）。
+
+    根因：reliability/quality/规则增量/证据封顶都在 pipeline 内存里算出、只进报告与 HTML，
+    summary.json 与候选池都不存逐车最终分 —— 任何复算/对拍工具（verify_mcda、审计脚本）
+    读候选池拿到的是入池人工分（本期 22 款 reliability 全 None），13% 权重的维被中位数插补。
+    修：pipeline 出榜时把 L.score_rows(passed, cfg, wv) 的最终分落进 summary["final_scores"][label]
+    （只读披露，不改分；失败写 final_scores_error 留痕不阻断），verify_mcda --summary 直读它。
+    """
+    src = _read("modules/board/pipeline.py")
+    assert 'summary.setdefault("final_scores"' in src, "pipeline 未落盘 final_scores"
+    assert "L.score_rows(passed, cfg, wv)" in src, "final_scores 快照须走 score_rows（与主表同源）"
+    assert "final_scores_error" in src, "快照失败必须留痕（不静默）"
+    import glob
+    import json
+    import tempfile
+    from modules.engine import verify_mcda as V
+    pools = sorted(glob.glob(os.path.join(HERE, "runs", "*midsuv*pool*.json")), key=os.path.getmtime)
+    assert pools, "缺 midsuv 候选池"
+    d = json.load(open(pools[-1], encoding="utf-8"))
+    cid = V.real_matrix(pools[-1])["cid"]
+    rows = []
+    for i, c in enumerate(d["candidates"]):
+        sc = dict(c.get("scores") or {})
+        sc["reliability"] = round(6.0 + 0.1 * (i % 9), 2)      # 注入有区分度的最终 reliability
+        rows.append({"model": c.get("model"), "total": 80.0, "scores": sc, "missing_dims": []})
+    td = tempfile.mkdtemp(prefix="t193_")
+    p = os.path.join(td, "summary.json")
+    json.dump({"category": cid, "final_scores": {"中型纯电SUV（全价位）": rows}},
+              open(p, "w", encoding="utf-8"), ensure_ascii=False)
+    res = V.run(summary_path=p, out_path=os.path.join(td, "_v.md"), verbose=False)
+    assert res["n_ok"] == 8 and res["n_bad"] == 0 and res["skipped"] == [], (res["n_ok"], res["skipped"])
+    assert res["dropped"] == [], f"reliability 有区分度后不应再被当常数列：{res['dropped']}"
+    assert res["meta"]["cid"] == cid and len(res["meta"]["dims"]) == 9
+    # 反向：缺 final_scores 的老 summary 必须显式拒绝，不得静默退回/给出空矩阵
+    old = os.path.join(td, "old_summary.json")
+    json.dump({"category": cid}, open(old, "w", encoding="utf-8"))
+    try:
+        V.matrix_from_summary(old)
+        raise AssertionError("老 summary 无 final_scores 未被拒绝")
+    except SystemExit:
+        pass
+    return "pipeline 落盘 final_scores(score_rows 同源)/--summary 9 维有区分度 8 方法全过/缺 final_scores 显式拒绝"
+
+
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185, t186, t187, t188, t189, t190, t191, t192]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185, t186, t187, t188, t189, t190, t191, t192, t193]
 
 
 def run():

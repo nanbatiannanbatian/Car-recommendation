@@ -442,6 +442,101 @@ def strip_changelog(text: str, arc: str) -> str:
                    f"逐版要点随包见 `@references/evolution.md`，源码仓库 {repo} 亦有完整逐版记录。\n")
 
 
+# v10.88.0：详细能力手册（references/detail.md）发布包精简
+# 背景：包体逼近 3MB 硬上限（3MB = 3072KB），项目要求「解压后距上限 ≥200KB」。
+#   2026-12-30 实测 2879.9KB → 余量 192.1KB，**已低于门槛**，打包回归会 FAIL。
+#   detail.md 源码树 90KB/1336 行，是包内第二大的非代码文件。
+# 口径（与 evolution.md 同一设计哲学：源码树完整、只裁 zip 内字节）：
+#   - 每个标题保留「标题 + 其后第一段正文」，抹去逐条细节；
+#   - 含**必留关键词**的行强制保留：
+#       ① 活跃标识符（package_audit.LIVE_IDENTIFIERS）——包体检要求它们在包内可达；
+#       ② 六条活铁律（trims[]/候选池收全/联网优先/证据 C 不一律判三档/指纹门禁/bug 代码化）；
+#       ③ 回归用例从 detail.md 里读的固定短语（采集能力、并行纪律等）；
+#       ④ `python3 xxx.py` 命令行（命令即能力入口，不能被裁掉）。
+#   - 文件头与「## 目录」保留。
+# 反向注入自测见 _selftest_trim_detail()。
+_DETAIL_KEEP = (
+    "trims[]", "候选池收全", "联网优先", "证据 C 不一律判三档", "指纹门禁", "bug 代码化",
+    "统一证据采集（内建", "多会话并行改代码的纪律", "新增文件必须先加白名单",
+    "## 目录",
+)
+_DETAIL_CMD_RE = re.compile(r"python3?\s+[\w\-]+\.py")
+
+
+def _detail_must_keep(line: str) -> bool:
+    if _DETAIL_CMD_RE.search(line):
+        return True
+    for k in _DETAIL_KEEP:
+        if k in line:
+            return True
+    for k in _LIVE_IDS:
+        if k in line:
+            return True
+    return False
+
+
+def trim_detail(text: str) -> str:
+    """把详细能力手册压成「标题 + 首段 + 必留行」，源码树原文不动。"""
+    lines = text.splitlines()
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        l = lines[i]
+        if l.startswith("#"):
+            out.append(l)
+            i += 1
+            # 标题后第一段（最多 2 行非空正文）作为该节摘要
+            got = 0
+            while i < n and got < 2:
+                s = lines[i].strip()
+                if s.startswith("#"):
+                    break
+                if s:
+                    out.append(lines[i])
+                    got += 1
+                elif out and out[-1].strip():
+                    pass
+                i += 1
+            continue
+        if _detail_must_keep(l):
+            out.append(l)
+        i += 1
+    body = "\n".join(out).rstrip() + "\n"
+    header = ("# 详细能力与模块手册（发布包精简版：保留每节标题、首段与必留行）\n\n"
+              "> 本文件为发布包精简版：每节保留标题与首段，其余细节见源码树同文件；"
+              "本文件随包可离线查阅。\n\n")
+    res = header + body
+    if len(res.encode("utf-8")) >= len(text.encode("utf-8")) * 0.6:
+        fail(f"detail 精简未生效（{len(res.encode())} vs {len(text.encode())} 字节）")
+    for k in _DETAIL_KEEP:
+        # 只对**原文里就有**的必留项断言（活铁律正文在 SKILL.md，detail.md 不一定有）
+        if k in text and k not in res:
+            fail(f"detail 精简丢失必留内容：{k}")
+    for k in _LIVE_IDS:
+        if k in text and k not in res:
+            fail(f"detail 精简丢失活跃标识符：{k}")
+    return res
+
+
+def _selftest_trim_detail() -> None:
+    """根因回归：精简必须省体积、保目录、保必留内容与活跃标识符。"""
+    src = (HERE / "references" / "detail.md").read_text(encoding="utf-8")
+    out = trim_detail(src)
+    assert len(out.encode("utf-8")) < len(src.encode("utf-8")) * 0.6, "detail 压缩率不足 40%"
+    assert "## 目录" in out[:600], "detail 精简丢了目录"
+    for k in _DETAIL_KEEP:
+        if k in src:
+            assert k in out, f"detail 精简丢失必留内容：{k}"
+    absent = [k for k in _LIVE_IDS if k in src and k not in out]
+    assert not absent, f"detail 精简丢失包内必需活跃标识符：{absent}"
+    # 反向注入：加一条必留内容必须被带出（证明保留逻辑不是偶然）
+    probe = src + "\n## v9.9.9 探针\n\n多会话并行改代码的纪律 与 新增文件必须先加白名单\n"
+    assert "新增文件必须先加白名单" in trim_detail(probe), "必留行保留逻辑失效"
+    info(f"详细能力手册压缩自测通过（{len(src.encode())//1024}KB→{len(out.encode())//1024}KB，"
+         f"必留项全保留）")
+
+
 # v10.76.2：演进史发布包精简（源码树/GitHub 保留完整逐版记录）
 # 用户 2026-11-28 拍板「压缩演进史」解决 3MB 逼近问题。口径：
 #   - 每个 `## v...` 段保留「标题 + 第一句正文」，抹去逐条细节与验收清单；
@@ -595,6 +690,7 @@ def check_flat_no_collision(files):
 # ---- 7. 打包 -------------------------------------------------------------
 def build_zip(files):
     _selftest_trim_evolution()
+    _selftest_trim_detail()
     if DIST.exists():
         shutil.rmtree(DIST)
     DIST.mkdir()
@@ -630,6 +726,11 @@ def build_zip(files):
             elif flat_rel == "references/evolution.md":
                 # v10.76.2：演进史打包精简（源码/GitHub 完整版不动，仅 zip 内字节裁剪）
                 text = trim_evolution(p.read_text(encoding="utf-8"))
+                z.writestr(arc, text)
+                uncompressed += len(text.encode("utf-8"))
+            elif flat_rel == "references/detail.md":
+                # v10.88.0：详细能力手册打包精简（保住目录/活铁律/活跃标识符/命令行）
+                text = trim_detail(p.read_text(encoding="utf-8"))
                 z.writestr(arc, text)
                 uncompressed += len(text.encode("utf-8"))
             else:
