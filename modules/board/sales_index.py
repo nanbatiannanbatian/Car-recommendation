@@ -106,7 +106,12 @@ def _level_map() -> dict[str, str]:
     v10.80.1（BUG-177）：读 paths.ROOT/levels.json。levels.json 是 ROOT_JSON——
     level_gate（级别口径单一真相源）读、auto_levels（唯一写路径）写、runtime_data
     落空骨架，全部在项目根目录；v10.80.0 误用 paths.cat()（解析到 categories/，
-    该库永不在此），join 永远落空，级别/车身维度形同虚设。"""
+    该库永不在此），join 永远落空，级别/车身维度形同虚设。
+
+    v10.87.0（BUG-190）：canon 只去后缀/标点，**对不上品牌写法差异**——销量榜叫
+    「Model Y / 宋L EV / 海狮07EV」，人工库键带品牌「特斯拉 Model Y / 比亚迪宋L EV」；
+    销量榜叫「ZEEKR 7X」，人工库写「极氪7X」。这类车 join 落空后不计入任何车身，
+    「纯电 SUV 有哪些」直接漏掉月销 3.5 万的 Model Y。补两级兑底（见 _level_keys）。"""
     try:
         d = json.load(open(str(paths.ROOT / "levels.json"), encoding="utf-8"))
     except Exception:
@@ -118,6 +123,50 @@ def _level_map() -> dict[str, str]:
         if cls:
             out[canon(model)] = str(cls)
     return out
+
+
+def _brand_latin_alias() -> list[tuple[str, str]]:
+    """英文品牌→中文品牌别名（categories/brand_aliases.json 的 brand_latin_alias）。
+    销量榜用英文品牌（ZEEKR 7X），人工核验库用中文（极氪7X）——新别名写配置不改代码。"""
+    try:
+        d = json.load(open(str(paths.cat("brand_aliases.json")), encoding="utf-8"))
+        return [(str(a), str(b)) for a, b in (d.get("brand_latin_alias") or []) if a and b]
+    except Exception:
+        return [("ZEEKR", "极氪")]
+
+
+def _level_keys(name: str, brand: str | None = None) -> list[str]:
+    """一行销量记录可能的级别库键（按优先级，去重）。仅做名字层级对齐，不猜级别。
+    ① canon(name)：常规同名；② canon(brand+name)：销量榜省了品牌前缀（Model Y→特斯拉 Model Y）；
+    ③ 英文品牌替换为中文别名后再拼（ZEEKR 7X→极氪7X）。"""
+    from modules.contracts.model_names import canon
+    out: list[str] = []
+
+    def _add(k: str | None) -> None:
+        if k and k not in out:
+            out.append(k)
+
+    nm = str(name or "")
+    br = str(brand or "")
+    _add(canon(nm))
+    if br:
+        _add(canon(br + nm))
+    for a, b in _brand_latin_alias():
+        if a.lower() in nm.lower():
+            nm2 = re.sub(re.escape(a), b, nm, flags=re.I)
+            _add(canon(nm2))
+            if br:
+                _add(canon(br + nm2))
+            _add(canon(b + nm2))
+    return out
+
+
+def _lookup_level(lm: dict[str, str], name: str, brand: str | None = None) -> str | None:
+    """在级别库里查该车；只认完整键命中（不按子串/模糊匹配，防误归车身）。"""
+    for k in _level_keys(name, brand):
+        if k in lm:
+            return lm[k]
+    return None
 
 
 class SalesIndexError(RuntimeError):
@@ -440,7 +489,7 @@ def query(kw: str = "", month: int | None = None, energy: str | None = None,
         if kw_l and kw_l not in (m["name"] + " " + m["brand"]).lower():
             continue
         if b or lv_filter:
-            lv = lm.get(canon(m["name"]))
+            lv = _lookup_level(lm, m["name"], m.get("brand"))
             if lv is None:
                 uncovered += 1          # 级别未核验：不硬归任何车身，如实计数
                 continue
@@ -454,7 +503,8 @@ def query(kw: str = "", month: int | None = None, energy: str | None = None,
            "from_cache": hit, "total": len(rows), "rows": rows[:limit]}
     if b or lv_filter:
         out["level_uncovered"] = uncovered
-        out["level_basis"] = "levels.json（人工核验官方二级分类；canon 后缀兑底匹配）"
+        out["level_basis"] = ("levels.json（人工核验官方二级分类；canon 后缀兑底 + "
+                              "品牌前缀/英文品牌别名对齐，v10.87.0）")
     return out
 
 
@@ -474,7 +524,6 @@ def export_csv(month: int | None = None, path: str | None = None,
 
     data, _ = ensure(month=month, refresh=refresh, verbose=False)
     lm = _level_map()
-    from modules.contracts.model_names import canon
     out = path or str(paths.RUNS_DIR / f"销量索引_{data['month']}.csv")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     cols = ["全部榜名次", "车型", "品牌", "能源类型", "能源判定依据", "月销(全部榜)",
@@ -484,7 +533,7 @@ def export_csv(month: int | None = None, path: str | None = None,
         w = csv.writer(fh)
         w.writerow(cols)
         for m in data["models"]:
-            lv = lm.get(canon(m["name"])) if lm else None
+            lv = _lookup_level(lm, m["name"], m.get("brand")) if lm else None
             w.writerow([m.get("rank_all") or "", m["name"], m["brand"], m["energy_label"],
                         m.get("energy_basis") or "", m.get("sales_all") or 0,
                         m.get("sales_bev") or 0, m.get("sales_phev") or 0,

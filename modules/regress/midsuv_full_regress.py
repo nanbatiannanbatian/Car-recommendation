@@ -74,9 +74,9 @@ def run():
     check("稳健性场景齐全", all(s in html for s in ("无家充","北方极寒","长途高频","营运","限牌城市","京沪限牌","短持有","增购第二辆")))
     # node + DOM stub 实跑：推演只改标识、不写定稿区块
     nt = subprocess.run(["node", str(paths.MODULES / "regress" / "dynamic_blocks_test.js"), OUT], cwd=HERE,
-                        capture_output=True, text=True, timeout=60)
+                        capture_output=True, encoding="utf-8", timeout=60)
     check("定稿固定/推演分离(node)全过", nt.returncode == 0 and "11/11 通过" in nt.stdout,
-          (nt.stdout or nt.stderr)[-300:])
+          ((nt.stdout or nt.stderr) or "")[-300:])
     # 4c. 全环境项测试：11项×每个选项都生效、结果无异常（用户要求"每个环境修改是否起效果"）
     et = subprocess.run(["node", str(paths.MODULES / "regress" / "env_options_test.js"), OUT], cwd=HERE,
                         capture_output=True, text=True, timeout=120)

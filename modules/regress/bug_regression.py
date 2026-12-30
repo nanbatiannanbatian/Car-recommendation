@@ -210,6 +210,8 @@ CASES = [
     ("BUG-187", "主榜误读上月固定锚点快照(池缩1款触发池款数猜主榜失效):旧价口径档中位0.710套到新价池0.595致全池value压0.4-0.6(MG07 7.31→7.76);改should_apply子榜须board_scope+主榜本池现算+--anchor-pool显式开关", "v10.86.2"),
     ("BUG-188", "改锚评分配置后人工基准错绑到新配置(池trim已改写):MG07 845的三电增量+1.31被抹掉(9.31→8.0/87.2→83.6,主榜8.7低于Model3 9.3),海豹06EV同源(8.57→9.31);修=scores_base_trim登记+delta基准优先用它+产品力快照对齐评分配置逐配置分(pf 8.211→8.584)", "v10.86.3"),
     ("BUG-189", "BUG-188按车型登记根因未通用:打分时配置与当前trim是两件事,任何车改锚(覆盖切换/运行时改锚/人工订正)都会把delta基准滑到新trim;修=建池为全池写_scores_base_trim+回退链_scores_base_trim→_score_trim_override.from→resolve_score_ref+apply_best_score_refs运行时改锚自动补记,覆盖表删逐车型登记", "v10.86.4"),
+    ("BUG-190", "销量索引级别join只按canon(name)精确匹配:省品牌前缀/英文品牌写法(Model Y/ZEEKR 7X/ID.AURA T6/宋L EV/海狮07EV)落空被当未核验,202611纯电SUV少5款(含月销3.5万Model Y);修=_level_keys三级兑底(canon(name)→canon(brand+name)→brand_latin_alias替换后再拼,别名配置化)+query/export_csv共用_lookup_level", "v10.87.0"),
+    ("BUG-191", "内置品类BUILTIN是唯一可写源但categories/镜像无一致性校验:改镜像label/as_of/caveats/anchor静默不生效(报告仍写2026-10·21款),car_ev gates白名单与car_midsedan_allprice维度权重历史漂移无人发现;修=board/builtin_mirror.write_mirrors幂等回写+--sync-mirrors同步12品类镜像+load_category返回BUILTIN本体", "v10.87.0"),
 ]
 
 
@@ -7737,8 +7739,122 @@ def t146():
     return "底盘链通用化：fill-all/gap迭代/自动发现/共识冲突/入库接线/非库facts"
 
 
+def t190():
+    """BUG-190：销量索引级别 join 漏品牌写法，纯电 SUV 漏掉 Model Y 等（v10.87.0）。
+
+    根因：_level_map 的键是人工库全名（canon 后如「特斯拉ModelY」「极氪7X」「比亚迪宋L」），
+    销量榜行名是「Model Y」（省品牌前缀）「ZEEKR 7X」（英文品牌）「宋L EV」（带 EV 后缀由
+    canon 抹掉后仍缺品牌）——只对 canon(name) 做一次精确 join 必然落空，落空车被当成
+    「级别未核验」不计入任何车身；202611 纯电 SUV 因此少 5 款（Model Y 月销 3.5 万）。
+    修：_level_keys 依次尝试 canon(name) → canon(brand+name) → brand_latin_alias 替换后
+    再拼（别名写在 categories/brand_aliases.json，新增品牌不改代码）；query/export_csv
+    统一走 _lookup_level，仍只认完整键命中、不做子串匹配。
+    """
+    from modules.board import sales_index as SI
+    from modules.contracts.model_names import canon
+    # ① 源码级：三级兑底存在，查询与导出共用同一查表入口，不再直接 lm.get(canon(name))
+    src = _read("modules/board/sales_index.py")
+    for tok in ("_brand_latin_alias", "_level_keys", "_lookup_level"):
+        assert f"def {tok}(" in src, f"缺 {tok}"
+    assert src.count("_lookup_level(lm, m[\"name\"], m.get(\"brand\"))") >= 2, \
+        "query/export_csv 未共用 _lookup_level"
+    assert "lm.get(canon(" not in src, "仍有绕过 _level_keys 的直接查表"
+    # ② 键构造：省品牌前缀 / 英文品牌 / 品牌前缀拼接 三类都能生成
+    k1 = SI._level_keys("Model Y", "特斯拉")
+    assert canon("特斯拉 Model Y") in k1, k1
+    k2 = SI._level_keys("ZEEKR 7X", "极氪")
+    assert canon("极氪7X") in k2, k2
+    k3 = SI._level_keys("宋L EV", "比亚迪")
+    assert canon("比亚迪宋L") in k3, k3
+    assert SI._level_keys("Model Y", "特斯拉")[0] == canon("Model Y"), "优先级 ① 应先是自身名"
+    # ③ 行为级：合成级别库——三类写法都命中且级别正确；库里没有的车不猜（返回 None）
+    lm = {canon("特斯拉 Model Y"): "中型SUV", canon("极氪7X"): "中型SUV",
+          canon("比亚迪宋L"): "中型SUV", canon("大众ID.AURA T6"): "中型SUV"}
+    assert SI._lookup_level(lm, "Model Y", "特斯拉") == "中型SUV"
+    assert SI._lookup_level(lm, "ZEEKR 7X", "极氪") == "中型SUV"
+    assert SI._lookup_level(lm, "宋L EV", "比亚迪") == "中型SUV"
+    assert SI._lookup_level(lm, "ID.AURA T6", "大众") == "中型SUV"
+    assert SI._lookup_level(lm, "不存在的车", "某某") is None, "未收录车不得被误归"
+    # ④ 数据级（开发树有 levels.json + 202611 本地缓存时）：纯电 SUV 查询必须含这 5 款
+    cache = paths.ROOT / "data" / "gen" / "sales_index" / "202611.json"
+    if (paths.ROOT / "levels.json").exists() and cache.exists():
+        r = SI.query(kw="", month=202611, energy="纯电", body="SUV", limit=300)
+        names = {m["name"] for m in r["rows"]}
+        for nm in ("Model Y", "ZEEKR 7X", "ID.AURA T6", "宋L EV", "海狮07EV"):
+            assert nm in names, f"纯电 SUV 漏车：{nm}"
+        assert r["total"] >= 54, f"纯电 SUV 命中数异常偏少：{r['total']}"
+        assert r.get("level_uncovered", 0) <= 160, r.get("level_uncovered")
+    return "三级键兑底/查询与导出共用查表/合成库三类写法命中且不误归/202611 纯电SUV含 Model Y 等 5 款"
+
+
+def t191():
+    """BUG-191：内置品类（唯一可写源）与 categories/ 镜像无一致性校验，改镜像静默不生效（v10.87.0）。
+
+    根因：load_category 只读 builtin_categories.BUILTIN（发布包零 JSON 的运行时兜底），
+    categories/<id>.json 名义上是「回归核对镜像」——但没有任何测试核对二者是否一致。
+    结果：直接改 categories/car_midsuv_bev.json 的 label/as_of/caveats/anchor_pool 后
+    pipeline 照旧读旧 BUILTIN（报告仍写「2026-10 · 21款候选」），且 car_ev、
+    car_midsedan_allprice 两个镜像早已与 BUILTIN 漂移（前者 gates 白名单、后者维度权重
+    是失效旧值）无人发现。
+    修：BUILTIN 保持唯一可写源（契约层零 IO，工具不放 contracts）；新增
+    modules/board/builtin_mirror.py 的 write_mirrors() 幂等回写镜像
+    （python -m modules.board.builtin_mirror --sync-mirrors）；本测试锁死
+    「全部已存在镜像 == BUILTIN」+ load_category 必须返回 BUILTIN 本体 + 篡改临时镜像
+    能被 write_mirrors 修复。
+    """
+    import tempfile, shutil
+    from modules.contracts import builtin_categories as BC
+    from modules.board import builtin_mirror as BM
+    from modules.engine import leaderboard as L
+    src = _read("modules/board/builtin_mirror.py")
+    assert "def write_mirrors(" in src and "--sync-mirrors" in src, "缺镜像同步工具"
+    assert "open(" not in _read("modules/contracts/builtin_categories.py"), \
+        "契约层混入 IO（镜像工具须留在 board 层）"
+    # ① 全量：categories/ 下每个内置品类的镜像必须逐字段等于 BUILTIN（无漂移）
+    drifted = []
+    for cid, cfg in BC.BUILTIN.items():
+        p = paths.ROOT / "categories" / f"{cid}.json"
+        if not p.exists():
+            continue
+        j = json.load(open(p, encoding="utf-8"))
+        if j != cfg:
+            diff = sorted(k for k in set(j) | set(cfg) if j.get(k) != cfg.get(k))
+            drifted.append(f"{cid}:{diff}")
+    assert not drifted, "镜像与 BUILTIN 漂移（须先 --sync-mirrors 并改 builtin）: " + "; ".join(drifted)
+    # ② 运行时：load_category 返回的就是 BUILTIN（镜像改了不影响它，所以必须靠 ① 拦住）
+    for cid in ("car_midsuv_bev", "car_midsedan_allprice", "car_ev"):
+        got = L.load_category(cid)
+        got.pop("_id", None)
+        assert got == BC.BUILTIN[cid], f"load_category({cid}) 与 BUILTIN 不一致"
+    cfg = L.load_category("car_midsuv_bev")
+    assert cfg["as_of"] == "2026-11" and "2026-11" in cfg["label"], (cfg["label"], cfg["as_of"])
+    assert not any("本次未完成 8 维取证，未入池" in c for c in cfg["category_caveats"]), \
+        "2026-11 口径已入池岚图知音/尚界H5，旧 caveats 仍残留"
+    # ③ 幂等：当前已同步状态下 write_mirrors 不应改写任何文件
+    assert BM.write_mirrors() == [], "write_mirrors 非幂等（已同步仍报改动）"
+    # ④ 反向注入：临时副本篡改一个字段与一个类型值，write_mirrors 必须修回 BUILTIN
+    tmp = tempfile.mkdtemp(prefix="mirror_")
+    try:
+        for cid in BC.BUILTIN:
+            s = paths.ROOT / "categories" / f"{cid}.json"
+            if s.exists():
+                shutil.copyfile(s, os.path.join(tmp, f"{cid}.json"))
+        bad = os.path.join(tmp, "car_midsuv_bev.json")
+        d = json.load(open(bad, encoding="utf-8"))
+        d["label"] = "被篡改的镜像标题"
+        d["as_of"] = "1999-01"
+        json.dump(d, open(bad, "w", encoding="utf-8"), ensure_ascii=False)
+        ch = BM.write_mirrors(tmp)
+        assert "car_midsuv_bev" in ch, "篡改镜像未被 write_mirrors 检出"
+        fixed = json.load(open(bad, encoding="utf-8"))
+        assert fixed == BC.BUILTIN["car_midsuv_bev"], "write_mirrors 未把镜像修回 BUILTIN"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return "12 品类镜像零漂移/load_category 即 BUILTIN/幂等/篡改镜像可修复"
+
+
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185, t186, t187, t188, t189]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185, t186, t187, t188, t189, t190, t191]
 
 
 def run():
