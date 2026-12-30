@@ -30,7 +30,8 @@ def run():
     # 1. 重新生成（测链路）
     from modules.board import build_midsuv_full as B
     r = subprocess.run([sys.executable, "build_midsuv_full.py"], cwd=HERE,
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120,
+                       encoding="utf-8", errors="replace")
     check("生成脚本成功退出", r.returncode == 0, r.stderr[:200])
 
     html = open(OUT, encoding="utf-8").read()
@@ -79,12 +80,14 @@ def run():
           ((nt.stdout or nt.stderr) or "")[-300:])
     # 4c. 全环境项测试：11项×每个选项都生效、结果无异常（用户要求"每个环境修改是否起效果"）
     et = subprocess.run(["node", str(paths.MODULES / "regress" / "env_options_test.js"), OUT], cwd=HERE,
-                        capture_output=True, text=True, timeout=120)
+                        capture_output=True, text=True, timeout=120,
+                        encoding="utf-8", errors="replace")
     check("全环境项测试(node)全过", et.returncode == 0 and "通过" in et.stdout and "失败" not in et.stdout,
           (et.stdout or et.stderr)[-400:])
     # 4d. 默认过滤/分组/文案（用户报"默认无匹配车型"bug + 条件分组）
     ft = subprocess.run(["node", str(paths.MODULES / "regress" / "filter_default_test.js"), OUT], cwd=HERE,
-                        capture_output=True, text=True, timeout=60)
+                        capture_output=True, text=True, timeout=60,
+                        encoding="utf-8", errors="replace")
     check("默认过滤/折叠/文案(node)全过", ft.returncode == 0 and "16/16 通过" in ft.stdout,
           (ft.stdout or ft.stderr)[-400:])
     # 4e. 纯电续航非null（用户报 ID.AURA T6 null km）——通用电量文本提取器 + 渲染防御
@@ -104,7 +107,8 @@ def run():
 
     # 6. 比较器默认行为未破坏（向后兼容：原页面仍整池67款）
     d = subprocess.run([sys.executable, "build_energy_compare.py"], cwd=HERE,
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120,
+                       encoding="utf-8", errors="replace")
     check("比较器默认仍可生成", d.returncode == 0 and "67 cars" in d.stdout, d.stdout[:100])
 
     # 7. 反向篡改：抹掉 extra_tail 注入后，区块必须消失（证明注入真生效）

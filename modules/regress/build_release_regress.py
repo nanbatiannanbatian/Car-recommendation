@@ -76,7 +76,8 @@ def run():
         BR.MAX_UNCOMPRESSED_BYTES = orig_max
     # build_zip 会清空 DIST，重建真实产物供后续检查/交付
     rb = subprocess.run([sys.executable, "build_release.py"], cwd=HERE,
-                        capture_output=True, text=True, timeout=180)
+                        capture_output=True, text=True, timeout=180,
+                        encoding="utf-8", errors="replace")
     check("篡改后重建产物成功", rb.returncode == 0 and "SUCCESS" in rb.stdout,
           rb.stdout[-200:] if rb.returncode else "")
     # 5) 实际产物

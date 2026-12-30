@@ -175,11 +175,18 @@ def verdict(est_range, main_scores):
     return ("不建议等", f"预估中值 {mid:.1f} 低于主榜中游({median:.1f})；除非价格明显下探，否则现款更稳")
 
 
+def is_launched(launch_text):
+    """已上市（且不再写未上市）的条目不算待上市申报车——防止已上市车继续挂在申报表。"""
+    t = str(launch_text or "")
+    return ("已上市" in t) and ("未上市" not in t)
+
+
 def related_filings(category_cls=None, category_body=None, category_power=None, all_filings=None):
-    """过滤出与本次榜单同级别/同车身/同能源的申报车。"""
+    """过滤出与本次榜单同级别/同车身/同能源的申报车（已上市条目剔除）。"""
     fs = all_filings or load_filings()
     out = []
     for f in fs:
+        if is_launched(f.get("launch")): continue
         # 级别：严格一致（中型轿车=中型车+轿车）
         if category_cls and f.get("cls") and f["cls"] != category_cls: continue
         if category_body and f.get("body") and f["body"] != category_body: continue

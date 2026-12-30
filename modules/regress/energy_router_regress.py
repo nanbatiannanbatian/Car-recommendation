@@ -87,7 +87,8 @@ def run():
         open(badfile, "w", encoding="utf-8").write(tampered)
         # 用被篡改模块跑 selftest，期望非零退出（检出）
         p = subprocess.run([sys.executable, badfile, "--selftest"],
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30,
+                           encoding="utf-8", errors="replace")
         check("反向篡改被回归检出(默认B改A→FAIL)", p.returncode != 0,
               f"returncode={p.returncode}")
     finally:

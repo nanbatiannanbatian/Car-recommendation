@@ -123,7 +123,8 @@ def t005():
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(scripts[0])
-        r = subprocess.run([node, "--check", path], capture_output=True, text=True)
+        r = subprocess.run([node, "--check", path], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
         assert r.returncode == 0, f"JS 语法错误: {r.stderr[:300]}"
     finally:
         os.remove(path)
@@ -358,7 +359,8 @@ def _which(name):
 
 def rebuild():
     """重新生成 HTML——回归测试针对生成链路，而非当前快照。"""
-    r = subprocess.run([sys.executable, BUILD], capture_output=True, text=True, cwd=HERE)
+    r = subprocess.run([sys.executable, BUILD], capture_output=True, text=True, cwd=HERE,
+                       encoding="utf-8", errors="replace")
     if r.returncode != 0:
         raise RuntimeError(f"重新生成失败: {r.stderr[:500]}")
     return r.stdout.strip().replace("\n", " | ")

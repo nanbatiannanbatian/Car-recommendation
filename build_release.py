@@ -26,6 +26,7 @@ car-recommendation skill —— 一键发布打包脚本
 """
 
 import ast
+import fnmatch
 import json
 import os
 import re
@@ -75,6 +76,16 @@ EXCLUDE_FILES = {                                     # 文件名精确排除
     # 历史上漏进发布包。SKILL.md 已声明「回归/检查脚本不随包发布」，排除它既符合
     # 声明，也解决 3MB 超限（它在白名单里占 11.7KB）。
     "package_audit.py",
+    # v10.87.0：同类开发者门禁脚本此前靠点名单维护，漏一个就进包（iron_rules.py
+    # 实测在 zip 内）。这三份都是**开发者自用**的审计/哨兵工具：
+    #   iron_rules.py        提交前铁律门禁（sync_to_repo --apply 调用，不随包）
+    #   schema_audit.py      逐配置字段规范审计（只在注释与文档里被提到）
+    #   param_field_audit.py 参数页字段覆盖率哨兵（回归引用，运行链路不引）
+    # 排除后省约 34.5KB，把包体从越过内部预警线拉回线下。
+    # ⚠️ 不要排除 score_audit.py：modules/engine/rule_adjust.py 运行期真实 import 它。
+    "iron_rules.py",
+    "schema_audit.py",
+    "param_field_audit.py",
 }
 EXCLUDE_GLOBS = ["*.bak", "*.bak-*", "*.tmp", "*.pyc", "*.orig",
                  # v6.0/v6.1 配置快照遗留，无任何代码/文档引用（已核实）；解压后共 223KB
@@ -94,7 +105,12 @@ EXCLUDE_GLOBS = ["*.bak", "*.bak-*", "*.tmp", "*.pyc", "*.orig",
                  #   人工事实库（airbags / vehicle_physics / baseline_car_ev）→ 无法重建，必须随包
                  # 下面仅保留历史快照：无任何代码引用，纯留给作者回溯
                  # 一次性数据采集脚本：作者维护数据时用，仅文档提及、无代码调用
-                 "fetch_bili.py", "fetch_cncap.py",
+                 # v10.87.0：fetch_bili.py **移出排除清单**——modules/research/
+                 # social_signals.py:192 运行期真实 import 它（FB.search），此前排除
+                 # 导致扁平发布包内 social_signals 调用即 ModuleNotFoundError（潜伏
+                 # 型断链：import 在函数体内，装包时不炸，用到才炸）。随包 6.6KB
+                 # 换回 B 站证据初筛能力。fetch_cncap.py 仍无运行期引用，保持排除。
+                 "fetch_cncap.py",
                  # 注：lifecycle_fetch/sync_cncap/auto_levels/auto_trims 虽无 import，
                  #     但被文档命令或其他模块以文件名引用，排除会触发文档引用检查失败/运行风险，保留。
                  ]
@@ -150,8 +166,14 @@ def is_excluded_name(name):
         return True
     if EXCLUDE_ALL_JSON and name.lower().endswith(".json"):  # v10.5.2：零 JSON 总闸门
         return True
+    # v10.87.0：EXCLUDE_GLOBS 改用真正的 glob 语义。
+    # 原实现 `name.endswith(g.lstrip("*"))` 把 "*.bak-*" 变成**字面量** ".bak-*" 做
+    # endswith —— 永远匹配不上，备份文件只是「碰巧」因为后缀不在 ROOT_INCLUDE_EXT
+    # 才没进包；一旦有人写 notes.bak.md / foo.bak-2026.py 就会静默进包，
+    # 零备份/零 JSON 的硬约束失守。fnmatchcase 保持大小写敏感（Windows 下 fnmatch
+    # 会归一化大小写，故用 fnmatchcase 而非 fnmatch）。
     for g in EXCLUDE_GLOBS:
-        if name.endswith(g.lstrip("*")):
+        if fnmatch.fnmatchcase(name, g):
             return True
     return False
 
