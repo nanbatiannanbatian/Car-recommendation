@@ -1,7 +1,7 @@
 # Car recommendation
 
 > 可信购车榜单引擎：口径闸门 / MCDA 稳健性检验 / 10 维打分统一榜 / 总候选池 / 多源交叉核验 / 证据分层 / 历史回测。
-> 无模型调用，同一输入必得同一输出。当前版本 **v10.87.0**（BUG-190：销量索引级别 join 补品牌前缀/英文品牌别名对齐，纯电 SUV 从 49→54 款，Model Y 等不再漏；BUG-191：内置品类为唯一可写源、categories/ 镜像加回归锁，杜绝改镜像不生效的静默漂移）。历史要点见 `@references/evolution.md`。
+> 无模型调用，同一输入必得同一输出。当前版本 **v10.88.1**（新增**单车评价器**：问「腾势Z怎么样」→ 同级对照 + 各自优缺点 + 值不值得买，未入池的车只给事实不给假结论；并修打包门禁在中文 Windows 上因编码问题一直崩、`EXCLUDE_GLOBS` glob 语义失效导致备份文件可能静默进包、包内 `social_signals` 缺依赖断链）；v10.88.1 把 MCDA 对拍工具 `verify_mcda` 从空转修实（品类自动识别 + MOORA/PROMETHEE/SPOTIS 参考调用适配 + 常数列披露 + `bug_regression::t192` 回归）。历史要点见 `@references/evolution.md`。
 
 ## 这是什么
 WorkBuddy 用户级 skill。核心是「车型排行榜全链路」：按需搜榜入池→取数→闸门→8 维打分→稳健性→三档→审查→报告，
@@ -38,6 +38,9 @@ Python 3.10+。依赖没有打包进 zip，是标准的 Python 包管理方式�
 **什么都不用配。** 榜单链路无模型调用、无 API key、无密钥文件。
 
 ## 上手几条命令
+    # 单车评价（v10.88.0）：问「XX 车怎么样」——同级对照 + 各自优缺点 + 值不值得买
+    python3 vehicle_review.py "腾势Z"
+    python3 vehicle_review.py "深蓝L06" --json
     # 统一榜单（v7+）：打分主榜 + 事实参考列 + 价位段子榜 + 分段汇总总榜
     python3 board_v2.py --selftest
     python3 board_v2.py --candidates <带scores候选池.json> --facts <事实参数.json> --per-band 10 --out runs/x

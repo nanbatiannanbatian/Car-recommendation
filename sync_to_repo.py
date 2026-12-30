@@ -119,8 +119,11 @@ def main() -> int:
         ]
         failed = []
         for label, cmd in checks:
+            # v10.87.0：显式 utf-8（中文 Windows 默认 cp936，子进程中文输出会让
+            # stdout 变 None，门禁报错信息整段丢失）
             r = subprocess.run(cmd, env={**os.environ, "PYTHONPATH": os.getcwd()},
-                               capture_output=True, text=True, timeout=300)
+                               capture_output=True, text=True, timeout=300,
+                               encoding="utf-8", errors="replace")
             if r.returncode != 0:
                 failed.append(label)
                 print(f"[门禁 FAIL] {label}：\n{(r.stdout or r.stderr)[-1500:]}")

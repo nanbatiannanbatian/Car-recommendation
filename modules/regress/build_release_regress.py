@@ -50,7 +50,12 @@ def run():
     for f in sorted(paths.GENERATED_JSON):
         check(f"可重建生成物不打包:{f}", f in paths.GENERATED_JSON and "GENERATED_JSON" in src)
     for f in sorted(paths.CURATED_JSON):
-        check(f"人工事实库随包:{f}", f not in paths.GENERATED_JSON)
+        # v10.87.0（巡检 B7）：原断言 `f not in paths.GENERATED_JSON` 是**同义反复**
+        # ——它只验证两份名单不相交，从不检查文件是否真在包里；而它的标签还写着
+        # 「随包」，与 build_release 的零 JSON 总闸门（发布包不含任何 .json）矛盾。
+        # 现在改成两道真断言：①零 JSON 总闸门在位 ②人工库确实不在包内（见下方 zip 段）。
+        check(f"人工事实库不随包(零JSON总闸门):{f}",
+              f not in paths.GENERATED_JSON and "EXCLUDE_ALL_JSON = True" in src)
     # 生成脚本必须在包内，否则数据删了无法重建（尤其 ice_crash.py 曾误排，已加回）
     check("ice_crash.py未被排除(生成脚本)", '"ice_crash.py"' not in excl_block)
     # 3) 被排除的历史数据确实无代码引用（防止误排）
@@ -98,8 +103,19 @@ def run():
         check("产物无历史污染数据", not any("v61polluted" in n or "v60before" in n for n in names))
         check("产物无回归测试脚本", not any(n.endswith(("_regress.py", "_regression.py")) for n in names))
         check("产物含核心模块", "car-recommendation/build_midsuv_full.py" in names and "car-recommendation/SKILL.md" in names)
-        # 可重建的生成物不进包；人工事实库（气囊/物理参数/基线池）必须在包里
-        check("产物无生成物缓存", not any(any(f in n for f in paths.GENERATED_JSON) for n in names))
+        # 可重建的生成物不进包；人工事实库（气囊/物理参数/基线池）**也不进包**
+        # （v10.5.2 零 JSON 总闸门：发布包不含任何 .json，真值靠 bootstrap 重建
+        #  或外部分发渠道补回）。
+        # v10.87.0：原写法用「路径含子串」判断，GENERATED_JSON 新增目录级条目
+        # "sales_index" 后会把 modules/sales_index.py 误判成「生成物缓存」——
+        # 改成**basename 精确相等**，目录级逻辑名不会误伤同名代码模块。
+        check("产物无生成物缓存", not any(os.path.basename(n) in paths.GENERATED_JSON
+                                        for n in names))
+        # 人工事实库逐个确认不在包内（真断言：查 zip 内实际文件名）
+        curated_in_zip = [f for f in paths.CURATED_JSON
+                          if any(n.endswith("/categories/" + f) for n in names)]
+        check("产物无人工事实库(零JSON)", not curated_in_zip,
+              f"仍在包内: {curated_in_zip}" if curated_in_zip else "7 个人工库均不在包内")
         # v10.5.1：回归专用样本不进发布包（源码树/仓库保留供测试读）
         check("产物无回归专用样本", not any(os.path.basename(n) in paths.REGRESSION_FIXTURES
                                         for n in names))

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import sys
 
 import paths
@@ -99,17 +100,20 @@ def t004():
 
 def t005():
     """对照组：样本不足 PEER_MIN 时必须放宽并把级别写进定义（不能静默降级）。"""
-    pool = _pool()
-    # 造一个同级别只有 1 款同能源的车池：真实池的对照组必然不足
-    car = _first_car(pool)
-    fake_cars = [car] + [c for c in pool["cars"]
-                         if (c.get("tags") or {}).get("cls") == (car.get("tags") or {}).get("cls")
-                         and (c.get("tags") or {}).get("power") != (car.get("tags") or {}).get("power")
-                         and VR._scored(c)][:2]
-    pg = VR.peer_group(car, fake_cars)
+    # 合成样本（不依赖主池内容）：同级别同能源的近价样本只有 2 款（<3），
+    # 同级别另有 2 款异能源 → 必须逐级放宽到「跨能源」并写进口径。
+    def mk(model, power, price):
+        return {"model": model, "scores": {"value": 8.0}, "adjust": 0.0,
+                "tags": {"cls": "中型SUV", "power": power, "price_wan": price},
+                "pool_status": "ready"}
+    target = mk("主角", "BEV", 15.0)
+    far = [mk("远价A", "BEV", 55.0), mk("远价B", "BEV", 56.0)]
+    other = [mk("异能源A", "PHEV", 15.0), mk("异能源B", "PHEV", 16.0)]
+    pg = VR.peer_group(target, [target] + far + other)
     assert pg["level"] >= 2, f"同能源样本不足却仍按一级口径（level={pg['level']}）"
     assert ("不足" in pg["definition"] or "跨能源" in pg["definition"]), \
         f"放宽了但没在口径里写明：{pg['definition']}"
+    assert pg["count"] >= 1, "放宽后对照组为空"
     return f"样本不足 → 放宽到第 {pg['level']} 级并披露：{pg['definition']}"
 
 
@@ -157,19 +161,21 @@ def t008():
     car = _first_car(pool)
     pg = VR.peer_group(car, pool["cars"])
     from modules.engine import leaderboard as LB
-    rows = LB.score_rows([VR._as_cand(c) for c in [car] + pg["members"]], cfg)
     cmp_ = VR.compare_dims([car], pg["members"], cfg)
-    # 构造「与同级中位几乎同分」的情形：把本车分数替换为同侪中位
+    # 构造「与同级中位同分」的情形：用 adjust 把本车总分拉到同侪总分中位
+    # （adjust 是 score_rows 的正式字段，总分 = 加权和×10 + adjust，口径同源）。
+    peer_rows = LB.score_rows([VR._as_cand(c) for c in pg["members"]], cfg)
+    peer_totals = [r["total"] for r in peer_rows if isinstance(r.get("total"), (int, float))]
+    assert peer_totals, "同侪没有总分，无法构造同分样本"
+    peer_median = statistics.median(peer_totals)
+    base_rows = LB.score_rows([VR._as_cand(car)], cfg)
     fake_car = dict(car)
-    fake_car["scores"] = {k: v for k, v in (car.get("scores") or {}).items()}
-    fake_car["scores"] = {k: (VR.compare_dims([car], pg["members"], cfg)["bench"].get(k)
-                               or car["scores"][k]) for k in car["scores"]}
-    fake_car["adjust"] = 0.0
+    fake_car["adjust"] = round(peer_median - (base_rows[0].get("total") or 0), 1)
     rows_fake = LB.score_rows([VR._as_cand(c) for c in [fake_car] + pg["members"]], cfg)
     j = VR.judge(fake_car, pg["members"], rows_fake, cmp_, [])
     assert j["tie"] is True, f"同分情形未被识别为噪声内（tie={j['tie']}）"
     assert any("不构成强弱结论" in r for r in j["reasons"]), "噪声内没有声明「不构成强弱结论」"
-    return "同分 → 标 tie 并声明不构成强弱结论"
+    return f"同分（{base_rows[0].get('total')}→{peer_median}）→ 标 tie 并声明不构成强弱结论"
 
 
 def t009():

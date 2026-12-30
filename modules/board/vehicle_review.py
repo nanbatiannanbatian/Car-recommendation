@@ -974,7 +974,9 @@ def main(argv=None) -> int:
     else:
         text = render_markdown(rv)
     if a.out:
-        out = Path(a.out) if Path(a.out).is_absolute() else paths.runs(a.out)
+        # 相对路径按**项目根**解析（用户写 runs/x/review.md 就是 runs/x/review.md，
+        # 早期版本按 runs/ 前缀拼会变成 runs/runs/x —— 双重前缀）。
+        out = Path(a.out) if Path(a.out).is_absolute() else paths.ROOT / a.out
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")
         print(f"已写入 {out}")

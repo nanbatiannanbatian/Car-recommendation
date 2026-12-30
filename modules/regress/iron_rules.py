@@ -279,7 +279,7 @@ def check_bug_cases_floor() -> dict:
 
 
 # 不可代码化的铁律：如实列明，避免假装已覆盖
-BUG_CASE_FLOOR = 149   # bug_regression.py 用例下限（只增不减；加用例请同步抬高）
+BUG_CASE_FLOOR = 190   # bug_regression.py 用例下限（只增不减；加用例请同步抬高）
 
 NON_CODABLE = [
     {"rule": "页面渲染改动先经用户确认", "why": "人际交互事实，代码无法判定『用户是否已确认』；靠流程纪律"},

@@ -156,7 +156,7 @@ def print_check(rows: list[dict]) -> int:
         if r["spec"].get("note"):
             print(f"        说明：{r['spec']['note']}")
     print()
-    print("人工事实库（随包发布，不重建）：")
+    print("人工事实库（源码树/仓库保留；发布包零 JSON 不带，新装包靠重建或分发渠道补回）：")
     for name in sorted(paths.CURATED_JSON):
         p = paths.CAT_DIR / name
         print(f"  {'OK  ' if p.exists() else '缺失'}  {name}"
@@ -184,7 +184,12 @@ def run_one(row: dict) -> tuple[bool, str]:
     # 子进程钉死包根为 PYTHONPATH：直接跑 modules/<pkg>/ 真实现时也能 import paths
     env = dict(os.environ)
     env["PYTHONPATH"] = HERE
-    p = subprocess.run(argv, shell=False, cwd=HERE, capture_output=True, text=True, env=env)
+    # v10.87.0：显式 utf-8 + errors=replace。text=True 不指定 encoding 时用
+    # locale 默认编码——中文 Windows（cp936）上子进程输出 UTF-8 中文会触发
+    # reader thread 的 UnicodeDecodeError，stdout 直接变 None，
+    # 「bootstrap 重建」这条用户天天用的链路在中文系统上必崩。
+    p = subprocess.run(argv, shell=False, cwd=HERE, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env=env)
     out = (p.stdout or "").strip().splitlines()
     err = (p.stderr or "").strip().splitlines()
     tail = " | ".join((out or err)[-3:])[:300]

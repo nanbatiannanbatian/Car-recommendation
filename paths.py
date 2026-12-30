@@ -52,6 +52,12 @@ GENERATED_JSON = {
     # 随包，生成层在 data/gen/。这是「一个 owner + 一条写路径」：
     # 人工只写 membership，派生事实由 build 写生成物。
     "master_pool.json",
+    # v10.87.0（巡检 A4）：补登记两个**运行期真读**的生成物。
+    # 此前它们在 data/gen/ 里真实存在、也被业务模块读取，却没进 GENERATED_SPEC
+    # → 新装包首跑既没有重建规格也没有重建命令，属于「永远缺、也没人知道怎么建」
+    # 的静默降级（layout_regress 只校验「名单内的都有规格」，名单外的查不出来）。
+    "ice_scores_compact.json",   # build_compact_sedan.py 同步产出（紧凑型轿车榜的燃油/混动 8 维打分）
+    "sales_index",               # 目录级生成物：data/gen/sales_index/<YYYYMM>.json（查榜第一入口的缓存）
 }
 
 # 回归测试专用样本：只被 tests/regress 读、发布包运行链路不碰的一次性候选池快照。
@@ -65,7 +71,14 @@ REGRESSION_FIXTURES = {
     "universe_compact_bev_202610.json",      # 紧凑型纯电 universe 快照（非本品类运行门禁）
 }
 
-# 人工采集/核验的事实库：无法用代码重建，必须随包发布（合计约 143KB，在 3MB 限额内）
+# 人工采集/核验的事实库：无法用代码重建。
+#
+# v10.87.0（巡检 B7）修正一处三方矛盾：原注释写「必须随包发布」，但
+# build_release.EXCLUDE_ALL_JSON 是**零 JSON 总闸门**——发布包与 GitHub 仓库
+# 都不含任何 .json，categories/ 对发布包贡献 0 个文件（实测）。
+# 现口径统一为：**源码树/仓库保留（供回归与补回），发布包不带**；
+# 新装包首次运行由 runtime_data.ensure_skeleton() 建空骨架，
+# 真值靠 bootstrap 重建或外部分发渠道补回（见 MISSING_HINTS）。
 CURATED_JSON = {
     "baseline_car_ev.json",     # 纯电基线候选池（214 款，一次性数据集）
     "airbags.json",             # 被动安全气囊配置核验表（逐车带 url+quote）
@@ -131,6 +144,23 @@ GENERATED_SPEC: dict[str, dict] = {
                 "原默认写 categories/ciasi_decoded.json，与 data/gen/ 那份重复，"
                 "已统一到 data/gen/ 单一副本。",
     },
+    # v10.87.0（巡检 A4）：补登记两个运行期真读的生成物，避免新装包静默降级。
+    "ice_scores_compact.json": {
+        "script": "build_compact_sedan.py",
+        "args": [],
+        "needs_net": True, "semi": False,
+        "note": "紧凑型轿车榜（6-16 万）的燃油/油混/插混 8 维打分数据集；"
+                "build_compact_sedan.py 在建榜时同步采集并落盘（汽车之家车系页+参数页）。"
+                "重跑 build_compact_sedan.py 即重建本文件；只做紧凑型轿车榜时可忽略。",
+    },
+    "sales_index": {
+        "script": "sales_index.py",
+        "args": [],
+        "needs_net": True, "semi": False,
+        "note": "销量索引缓存目录 data/gen/sales_index/<YYYYMM>.json（含 index.json）。"
+                "无参运行 sales_index.py 即确保最新月缓存（缓存命中不联网）；"
+                "查排行榜的第一入口，也是「有哪些车/卖多少/什么能源」的事实源。",
+    },
 }
 
 
@@ -177,11 +207,41 @@ def cat(name: str) -> Path:
 
 
 # 不进发布包的人工库：缺失时给用户的可执行提示（不伪造数据、不静默跳过）
+# v10.87.0（巡检 C4）：此前只覆盖 1 个库，其余 6 个人工事实库缺失时新装包用户
+# 只看到「文件不存在」，不知道去哪拿 —— 逐个补齐可执行提示。
 MISSING_HINTS = {
     "baseline_car_ev.json": (
         "纯电基线候选池不随发布包分发（人工核验数据，无法代码重建）。"
         "请从数据分发渠道获取 baseline_car_ev.json 放到 categories/，"
         "或用 --pool 指定你自己的在售候选池；年度/月度出榜必须有在售基线。"
+    ),
+    "airbags.json": (
+        "被动安全气囊核验表不随发布包分发（逐车一手核验，无法代码重建）。"
+        "缺它时被动安全只作事实列、不进主分（模块会降级并在页面标注），"
+        "需要完整核验请从数据分发渠道补回 categories/airbags.json。"
+    ),
+    "vehicle_physics.json": (
+        "车辆物理参数库不随发布包分发（逐车采集，无法代码重建）。"
+        "缺它时实际续航估算退化为粗估并在页面标注，"
+        "需要准确续航请从数据分发渠道补回 categories/vehicle_physics.json。"
+    ),
+    "trims_manual.json": (
+        "人工核验的逐配置条目不随发布包分发（可联网重采的部分会自动重建，"
+        "人工条目重采不回来）。缺它时逐配置阶梯表为空、相关结论降级，"
+        "需要完整阶梯请从数据分发渠道补回 categories/trims_manual.json。"
+    ),
+    "fact_library.json": (
+        "真实电耗/电池事实库不随发布包分发（源库 car_all 不在本项目内，无法重建）。"
+        "缺它时电耗/电池事实列缺失，但打分不因此判劣。"
+    ),
+    "universe_car_midsedan_allprice.json": (
+        "中型轿车全价位权威清单不随发布包分发（盘点产物，需人工维护）。"
+        "缺它时全价位总榜的「候选收全」门禁会降级为告警。"
+    ),
+    "pool_membership.json": (
+        "候选池人工层（谁入池/别名/评分配置/生命周期）不随发布包分发。"
+        "缺它时 master_pool 无法合成，新装包只能出空池；"
+        "需要完整池请从数据分发渠道补回 categories/pool_membership.json。"
     ),
 }
 

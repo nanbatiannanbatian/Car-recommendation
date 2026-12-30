@@ -49,7 +49,15 @@ _CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
 
 
 def _norm(s) -> str:
-    return re.sub(r"[\s·（）()\-—_/]+", "", str(s or "")).lower()
+    """归一：转发 contracts 的唯一实现（v10.87.0 巡检 B1）。
+
+    此前这里私藏了与 leaderboard._norm_name 逐字相同的一份正则副本（两个真相源）。
+    现在统一走 contracts.model_names.norm_punct，**行为逐字不变**：
+    电芯品牌匹配与「外部表格行归属池内哪款车」都属于文本/行匹配，不是跨库键空间
+    join，保留 EV/纯电 后缀以免归并过头（错并比漏并更贵）。
+    """
+    from modules.contracts.model_names import norm_punct
+    return norm_punct(s)
 
 
 def _num(v):

@@ -14,6 +14,8 @@
 """
 from __future__ import annotations
 
+import re
+
 
 def canon(model: str) -> str:
     """去重键：去空格/标点/纯电后缀，保留品牌（不剥品牌前缀，避免误并不同车）。"""
@@ -29,6 +31,25 @@ def canon(model: str) -> str:
     return t.lower()
 
 
+def norm_punct(s: str) -> str:
+    """只去标点/空白、**不动词尾**（不剥 EV/纯电/BEV 后缀）——文本与表格行匹配用。
+
+    v10.87.0（巡检 B1）：此前 `leaderboard._norm_name` 与 `ranking._norm` 各自抄了
+    一份完全相同的正则（两处独立副本 = 两个真相源，改一处忘一处就静默分叉）。
+    现在两份都转发到这里，**行为逐字不变**。
+
+    与 canon 的分工（别混用）：
+      canon      —— 跨库**键空间**归一（销量榜 ↔ 候选池 ↔ 物理库 join），会剥
+                    EV/纯电 后缀（「海豹06EV」≡「海豹06」）。
+      norm_punct —— **文本/表格行**匹配（来源正文里是否提到该车、把外部表格行
+                    归到池内哪一款车），**保留** EV/纯电 后缀。
+                    原因：这里做的是「归属判断」，一旦归并过头（把「元EV」并到
+                    「元UP」）就会把别车的事实算到这台车头上——错并比漏并更贵。
+    """
+    import re as _re
+    return _re.sub(r"[\s·（）()\-—_/]+", "", str(s or "")).lower()
+
+
 def selftest() -> None:
     assert canon("大众 ID.AURA T6") == canon("大众ID.AURA T6"), "canon 空格"
     assert canon("零跑C11纯电版") == canon("零跑C11"), "canon 纯电后缀"
@@ -37,6 +58,10 @@ def selftest() -> None:
     assert canon("纯电") == "纯电" and canon("ev") == "ev", "canon 不得把全名后缀吞成空串"
     # 保留品牌：不同品牌同后缀不得并车
     assert canon("比亚迪e7") != canon("吉利e7"), "canon 误并不同品牌"
+    # norm_punct：只去标点、保留 EV/纯电 后缀（与 canon 分工明确）
+    assert norm_punct("海豹06EV") == "海豹06ev", "norm_punct 不得剥 EV 后缀"
+    assert norm_punct("深蓝 L-06") == "深蓝l06", "norm_punct 去标点"
+    assert norm_punct("零跑C11纯电版") == "零跑c11纯电版", "norm_punct 不得剥纯电后缀"
     print("model_names selftest OK")
 
 

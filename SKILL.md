@@ -2,18 +2,20 @@
 name: car-recommendation
 display_name: 可信购车榜单引擎
 display_name_en: Trustworthy Car Recommendation Engine
-description: 购车推荐、车型横评、汽车排行榜、纯电/燃油混动对比、碰撞安全与电池电芯核验场景使用。用可执行口径闸门约束级别/动力/价格/证据，产出可复现、可审计的榜单与预测，不依赖 LLM 主观排名。
-description_zh: 用可执行口径与证据分层，生成可复现、可审计的购车榜单与车型横评，覆盖纯电/燃油混动、碰撞安全与电池电芯核验。
-description_en: Generate reproducible, auditable car rankings and comparisons with executable ranking gates and evidence layering, covering EV/ICE/PHEV, crash safety and battery cell facts.
+description: 购车推荐、车型横评、单车评价（XX车怎么样/值不值得买）、汽车排行榜、纯电/燃油混动对比、碰撞安全与电池电芯核验场景使用。用可执行口径闸门约束级别/动力/价格/证据，产出可复现、可审计的榜单与预测，不依赖 LLM 主观排名。
+description_zh: 用可执行口径与证据分层，生成可复现、可审计的购车榜单、车型横评与单车评价（优缺点 + 值不值得买），覆盖纯电/燃油混动、碰撞安全与电池电芯核验。
+description_en: Generate reproducible, auditable car rankings, comparisons and single-vehicle reviews (pros, cons, buy-or-not) with executable ranking gates and evidence layering, covering EV/ICE/PHEV, crash safety and battery cell facts.
 examples_zh:
   - "帮我出一份 15-20 万纯电轿车的可信榜单"
+  - "腾势Z怎么样，和同级别比值不值得买"
   - "对比这两款车的碰撞安全成绩和电池参数"
   - "核验某车型是否属于中型车、指导价多少"
 examples_en:
   - "Build a trustworthy ranking of EV sedans priced 15-20万"
+  - "How good is the Denza Z? Compare it with same-class rivals and say if it's worth buying"
   - "Compare crash test scores and battery specs of these two cars"
   - "Verify a model's official class and guide price"
-version: 10.87.0
+version: 10.88.1
 author: "nanbatiannanbatian"
 ---
 
@@ -170,6 +172,20 @@ python -m modules.board.sales_index --refresh                        # 强制重
   叫法全部查不到、候选池系统性漏收；canon 余段阈值 3→1（单字基名「汉EV→汉」也是真车系）。
 - 销量仍是**事实列、不计分**：索引只用于回答"有哪些车、卖多少、什么能源"，打分与名次仍走第零步的榜型流程。
 - **不随包**：`data/gen/sales_index/` 与导出的 `runs/销量索引_*.csv` 都在打包排除区，首次查询自动建（发布包实测可用）。
+
+## ⛔ 第负二步：用户问「XX 车怎么样」→ 单车评价（v10.88.0 新增，强制）
+
+用户原话：「增加一个模块，对一辆车进行评价，和同级别车辆比较各自给出优缺点值不值得购买。比如我问你腾势Z怎么样」。
+**这类问题不是出榜**：榜单回答「某个池的前 N」，单车评价回答「这一辆车值不值得买、强在哪弱在哪」。
+命令：`python3 vehicle_review.py "腾势Z"`（Markdown 评价）／`--json`（结构化）／`--out <文件>`。
+链路（`modules/board/vehicle_review.py`，**零网络**，只读本地数据）：
+1. **名称解析**：池内精确命中 → 池内部分命中（多款则列候选让人指认）→ 销量索引命中（**在售但未入池**）→ 查不到；走 `contracts.model_names.canon`（海豹06EV ≡ 海豹06），不写死单车映射。
+2. **同级对照组**：同级别 + 同能源 + 价格 ±6 万；样本 <3 逐级放宽（同级别全价位段 → 同级别跨能源），**每级放宽都写进结论的口径行**（不许静默降级）。
+3. **逐维对比**：基准＝同侪中位分，显著差 ±0.5 分；同侪覆盖率 <60% 判「无对照」、缺分判「未核验」——**两者都不进优点也不进缺点**（缺数据≠差）；贡献 = delta × 权重 × 10，与主榜总分公式同源。
+4. **结论**：固定词表 值得买 / 条件推荐 / 谨慎考虑 / 暂不建议 / 资料不足；硬风险（停产清库、证据 C）不得高于「条件推荐」且须写明原因；与同级中位差 <1.0 分 → 标「与同级中位相当，**不构成强弱结论**」。
+5. **未入池的车**（如腾势Z9）：只给事实（价位/能源/销量 + 同价位同能源在售对照）与建池命令，**不给横评结论**（不拿同级分摊一个印象分）。
+
+**铁律**：名次与分数只来自 `leaderboard.score_rows`（主榜口径），本模块只做组织、对照、解释；零网络（需联网取数的动作以**命令**形式交给调用方）；结论必须带成立条件与失效条件。回归：`vehicle_review_regress.py`（18 项，含 2 条反向注入；开发者回归，不随包）。
 
 ## ⛔ 第零步：接到排行指令，先判榜型再出榜（2026-11-20 用户明确要求，强制）
 
@@ -340,8 +356,9 @@ HTML/报告用 `--as-of <YYYYMM>` 标注事实列数据月，禁止停在"—"�
   展示层展开；评分仍取 fuse 最严格主分，不重复加分（防突破10分制）。
 
 **①a-2 安全/质量分不许手填绕过规则（v10.71，用户"尚界H5安全为什么这么高/品控为什么这么差"）**
-- **安全分按官方映射**：有 C-NCAP/C-IASI 成绩的 safety 必须按 `safety_scores.json` 的
-  map_spec 复算（C-NCAP 93.8%→9.1，不是手填封顶9.3）；`safety_check` 新增 A3
+- **安全分按官方映射**：有 C-NCAP/C-IASI 成绩的 safety 必须按 `official_safety_scores.json` 的
+  `systems.<体系>.map_spec` 复算（C-NCAP 公式 7.0+(得分率−80)×0.155 封顶 9.3，不是手填封顶9.3）；
+  `safety_scores.json`（逻辑数据名）是成绩事实的 SSOT（不含映射公式）。`safety_check` 新增 A3
   `star_only_overcap`：只有星级无得分率的手工分不得高于"有得分率车公式映射中位+0.3"，
   按官方公式映射的车不误伤。SSOT 会自动覆盖 crash/safety，但依赖"SSOT 恰好有该成绩"，
   A3 是缺成绩时的兜底。
@@ -509,8 +526,9 @@ python3 pipeline.py --category <categories/下的配置ID> \
 
 - **`@references/detail.md`** — 各模块详细口径与用法（ranking/leaderboard/robust/取数链/防错四件套/入池规则/备案预测/安全气囊/配置阶梯/统一榜单/证据采集/逐配置摄入/交叉核验等 v4–v8 完整章节）。遇到具体模块的参数、CLI、判定细节时读此文件。
 - **`@references/燃油混动打分口径.md`** — 燃油/油混/插混 8 维打分的字段来源、锚点公式、混动系统功率估算规则、缺维与证据等级、缓存与自动重建流程。跨能源形式混排前必读。
+- **`@references/外部方法论对标与优化建议.md`** — 外部方法论对标（OECD/JRC 复合指标手册、SMAA、pymcdm、Consumer Reports / JD Power / TÜV / What Car?、Euro NCAP 2026 / C-NCAP 2024、Edmunds T3CO / carculator）与本项目优化建议、可接入开源清单。做方法论审计或改评分口径前先读。
 - **`@references/evolution.md`** — **完整的**逐版本演进史（v9.0.0 起全部版本，含 v9.x 与各 v10.x：为什么改、改了什么、验收与已知边界），随发布包携带、离线可查。需要追溯某口径来龙去脉时读此文件——所有历史口径与相关代码标识符均可在包内找到，无需访问外部仓库。
 
-三份参考文档均随发布包携带、可离线查阅；源码树与 GitHub 仓库有完整版。
+四份参考文档均随发布包携带、可离线查阅；源码树与 GitHub 仓库有完整版。
 
 > **frontmatter 说明**：`name` + `description` 是官方必填（决定 skill 何时触发）；`display_name*` / `description_zh|en` / `examples*` / `version` / `author` 是 WorkBuddy 技能市场的展示扩展（本机全部 WorkBuddy skill 及 cb_teams 官方 skill-creator 的 plugin.json 均使用），不要按 Anthropic 参考校验器的白名单删掉——那是 Claude 生态的严格子集，WorkBuddy 生态的宽松校验器（`cb_teams_marketplace/.../quick_validate.py`）已通过。

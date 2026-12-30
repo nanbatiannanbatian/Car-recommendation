@@ -212,6 +212,7 @@ CASES = [
     ("BUG-189", "BUG-188按车型登记根因未通用:打分时配置与当前trim是两件事,任何车改锚(覆盖切换/运行时改锚/人工订正)都会把delta基准滑到新trim;修=建池为全池写_scores_base_trim+回退链_scores_base_trim→_score_trim_override.from→resolve_score_ref+apply_best_score_refs运行时改锚自动补记,覆盖表删逐车型登记", "v10.86.4"),
     ("BUG-190", "销量索引级别join只按canon(name)精确匹配:省品牌前缀/英文品牌写法(Model Y/ZEEKR 7X/ID.AURA T6/宋L EV/海狮07EV)落空被当未核验,202611纯电SUV少5款(含月销3.5万Model Y);修=_level_keys三级兑底(canon(name)→canon(brand+name)→brand_latin_alias替换后再拼,别名配置化)+query/export_csv共用_lookup_level", "v10.87.0"),
     ("BUG-191", "内置品类BUILTIN是唯一可写源但categories/镜像无一致性校验:改镜像label/as_of/caveats/anchor静默不生效(报告仍写2026-10·21款),car_ev gates白名单与car_midsedan_allprice维度权重历史漂移无人发现;修=board/builtin_mirror.write_mirrors幂等回写+--sync-mirrors同步12品类镜像+load_category返回BUILTIN本体", "v10.87.0"),
+    ("BUG-192", "MCDA对拍工具verify_mcda空转:写死car_ev(7维)给midsuv候选池(9维)对拍→reliability/quality被当缺维插补;moora缺成本列/promethee偏好函数传错(pymcdm vshape忽略q,应为vshape_2)/spotis bounds形状错三方法必抛错被静默跳过;常数列致vikor抛错;且从未接回归→修=detect_category从池自动识别品类+--category可显式指定+三方法适配修正+常数列剔除披露+bug_regression::t192锁死", "v10.88.1"),
 ]
 
 
@@ -4580,7 +4581,8 @@ def t126():
         "S._PT_RULES_CACHE={'charge':{'bands':[{'max_min':8,'points':1.0}],'over_35':-0.4}};"
         "print([v for n,v,_ in S.powertrain_parts({'charge_10_80_min':5.8}) if n=='快充'][0])"
     )
-    r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     assert r.returncode == 0 and abs(float(r.stdout.strip()) - 1.0) < 1e-6, \
         f"反向注入未生效（阈值不是配置驱动）: {r.stdout} {r.stderr}"
     return ("三电六组阈值配置化唯一源 + ≤8min闪充/900V连续档区分 + 反向注入改配置即改分")
@@ -7853,8 +7855,73 @@ def t191():
     return "12 品类镜像零漂移/load_category 即 BUILTIN/幂等/篡改镜像可修复"
 
 
+def t192():
+    """BUG-192：MCDA 对拍工具 verify_mcda 空转（v10.88.1）。
+
+    根因（2026-12-30 方法论审计）：
+      ① real_matrix / cfg_dims 写死 load_category("car_ev")（7 维口径），却拿去给
+         car_midsuv_bev 的 9 维候选池对拍——reliability / quality 两维被当缺维中位数插补，
+         权重也是另一套。
+      ② 三个 pymcdm 调用违反其前置条件、每次必抛错并被 try/except 静默跳过：
+         MOORA 需至少一个成本型准则（全 benefit 矩阵 → 补常量成本列 + 权重 1e-9）；
+         PROMETHEE_II 须传偏好函数名字符串且 robust 的 q→p 线性斜坡 = "vshape_2"
+         （原代码传 normalization 函数 → TypeError）；
+         SPOTIS bounds 须为 (m,2) 列堆叠，且 robust 用固定评分域 0–10。
+      ③ 常数列（如全池 reliability 同值插补）会让 VIKOR 直接 ValueError。
+      ④ verify_mcda 从未接入任何回归套件 → 工具坏了对拍结论却一直是「通过」。
+    修：detect_category 自动识别品类 + --category 显式指定；三方法适配修正；参考实现
+    一侧剔除常数列并重归一权重、报告点名；本测试锁死 8 方法全部可跑且 τ≥0.99。
+    """
+    try:
+        import pymcdm  # noqa: F401
+    except ImportError:
+        return "pymcdm 未安装（requirements.txt 已声明 pymcdm>=1.0），本环境跳过对拍"
+    import glob
+    import ast
+    import numpy as np
+    from modules.engine import verify_mcda as V
+    src = _read("modules/engine/verify_mcda.py")
+    hard = [n for n in ast.walk(ast.parse(src))
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "load_category" and n.args
+            and isinstance(n.args[0], ast.Constant) and n.args[0].value == "car_ev"]
+    assert not hard, "verify_mcda 代码里仍写死 load_category('car_ev')"
+    assert "def detect_category(" in src and "--category" in src, "缺品类自动识别/--category 显式指定"
+    # ① 自动识别：最近的中型纯电SUV 池必须识别为 car_midsuv_bev（不是 car_ev），9 维权重归一
+    pools = sorted(glob.glob(os.path.join(HERE, "runs", "*midsuv*pool*.json")),
+                   key=os.path.getmtime)
+    assert pools, "缺 midsuv 候选池"
+    info = V.real_matrix(pools[-1])
+    assert info["cid"] == "car_midsuv_bev", f"品类识别错：{info['cid']}"
+    assert len(info["dims"]) == 9 and abs(float(info["w"].sum()) - 1.0) < 1e-9, info["dims"]
+    assert info["unknown"] == [], f"把配置外 score 键带进了矩阵：{info['unknown']}"
+    # ② 真实矩阵对拍：8 个方法必须全部真正跑起来（skipped 为空），τ 全部 ≥0.99
+    tmp = os.path.join(HERE, "runs", "_verify_mcda.md")
+    res = V.run(pools[-1], n_random=0, out_path=tmp, verbose=False)
+    got = {r["method"] for r in res["results"]}
+    want = {"topsis", "vikor", "mabac", "moora", "edas", "waspas", "promethee2", "spotis"}
+    assert got == want, f"对拍方法缺失：{sorted(want - got)}"
+    assert res["skipped"] == [], f"仍有方法被跳过：{res['skipped']}"
+    assert res["n_bad"] == 0, [r for r in res["results"] if not r["ok"]]
+    # ②b 常数列必须被点名披露（全池 reliability 同值插补时，报告不能假装 9 维都在比）
+    assert "reliability" in res["dropped"], f"常数列未披露：{res['dropped']}"
+    # ③ 反向注入：全 benefit 合成矩阵（触发 MOORA 补列路径）8 方法仍须与 robust 一致
+    rng = np.random.default_rng(7)
+    M = rng.uniform(6, 10, size=(12, 5))
+    w = rng.dirichlet(np.ones(5))
+    ts, tn = ["benefit"] * 5, np.ones(5)
+    ref, ours = V.ref_scores(M, w, tn, ts), V.ours_scores(M, w, ts)
+    for k, v in ref.items():
+        assert not isinstance(v, Exception), f"{k} 参考实现抛错：{type(v).__name__}: {v}"
+        assert V.check(k, ours[k], v)["ok"], f"{k} 与 robust 排序不一致"
+    # ④ 分类识别能看穿「维度口径不覆盖」：midsuv 池放进 car_ev 必须暴露 unknown=quality
+    ev = V.real_matrix(pools[-1], category="car_ev")
+    assert "quality" in ev["unknown"], "car_ev 7 维口径缺 quality，应被 unknown 点名"
+    return "自动识别 car_midsuv_bev/8 方法全跑 τ≥0.99/常数列披露/全 benefit 合成矩阵全过/car_ev 缺维可点名"
+
+
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185, t186, t187, t188, t189, t190, t191]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185, t186, t187, t188, t189, t190, t191, t192]
 
 
 def run():

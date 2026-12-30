@@ -97,7 +97,8 @@ def run():
     check("电量提取:无电量返回None", BMF.extract_kwh(["无电量信息"]) is None and BMF.extract_kwh(None) is None)
     check("电量提取:多配置取最大", BMF.extract_kwh(["59.9kWh", "77.5kWh", "66kWh"]) == 77.5)
     vt = subprocess.run(["node", str(paths.MODULES / "regress" / "ev_range_test.js"), OUT], cwd=HERE,
-                        capture_output=True, text=True, timeout=60)
+                        capture_output=True, text=True, timeout=60,
+                        encoding="utf-8", errors="replace")
     check("纯电续航非null(node)全过", vt.returncode == 0 and "9/9 通过" in vt.stdout,
           (vt.stdout or vt.stderr)[-400:])
 

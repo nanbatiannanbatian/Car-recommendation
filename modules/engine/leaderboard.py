@@ -439,7 +439,15 @@ def render(rows: list[dict], cfg: dict, top: int = 10,
 
 # ---------------------------------------------------------------- 证据覆盖
 def _norm_name(x) -> str:
-    return re.sub(r"[\s·（）()\-—_/]+", "", str(x or "")).lower()
+    """车名/文本归一：转发 contracts 的唯一实现（v10.87.0 巡检 B1）。
+
+    此前这里私藏了一份正则副本，与 ranking._norm 逐字相同——两份副本就是两个真相源，
+    改一处忘一处就静默分叉。现在统一走 contracts.model_names.norm_punct，
+    **行为逐字不变**（它做的是「正文是否提到该车」的文本匹配，不是跨库键空间 join，
+    所以不剥 EV/纯电 后缀）。
+    """
+    from modules.contracts.model_names import norm_punct
+    return norm_punct(x)
 
 
 def _mentions(c: dict, s: dict) -> bool:

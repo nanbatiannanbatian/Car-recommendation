@@ -1,4 +1,4 @@
-# 模块结构与契约（v10.87.0 校准）
+# 模块结构与契约（v10.88.0 校准）
 
 > 回答三个问题：**代码在哪、边界在哪、能不能单独拿走用**。改代码前读这里 + 目标包 `__init__.py`。
 > 口径与出榜规矩以 `SKILL.md` 为准，逐版演进见 `references/evolution.md`；本文件只描述「当前」结构。
@@ -21,12 +21,13 @@ modules/
                           robust、evidence_gate、space_consistency、powertrain_efficiency、rule_adjust、
                           value_residual、anchor_pool、quality/reliability_score、holding_cost、rank_band、
                           safety_check、level_gate、lifecycle_confirm、score_fingerprint 等
-  board/      (31)        出榜与页面：pipeline、board_v2、board_view、render_board_html、master_pool、monthly、
+  board/      (32)        出榜与页面：pipeline、board_v2、board_view、render_board_html、master_pool、monthly、
                           sales_index（销量索引/级别 join）、builtin_mirror（镜像同步）、filings_board（待上市申报）、
-                          bootstrap、vehicle_review、forecast、warehouse、backfill、ice_board 等
-  regress/    (19)        回归与审计（不随包）：bug_regression（含 negative_regression 反向注入）、layout_regress、
-                          iron_rules、package_audit、build_release_regress、energy_router/energy_compare/
-                          param_score/tco_cost/power_split/derive_consistency/env_equivalence/midsuv_full + DOM 实跑 *.js
+                          bootstrap、vehicle_review（单车评价：优缺点+值不值买）、forecast、warehouse、backfill、ice_board 等
+  regress/    (20)        回归与审计（不随包）：bug_regression（含 negative_regression 反向注入）、layout_regress、
+                          iron_rules、package_audit、build_release_regress、vehicle_review_regress、
+                          energy_router/energy_compare/param_score/tco_cost/power_split/derive_consistency/
+                          env_equivalence/midsuv_full + DOM 实跑 *.js
 data/gen/                 可重建生成物（打包排除）
 categories/               人工配置与事实库源码树（发布包零 JSON，纯规则品类由 BUILTIN 物化）
 runs/ dist/ tools/        产物 / 发行 zip / 一次性脚本（均不打包）
@@ -95,8 +96,9 @@ python bootstrap_data.py --apply --all --force
 | `layout_regress` | 结构/依赖/契约层零 IO/生成物可重建/路径收口/打包排除 | 18 项 |
 | `bug_regression` | 历史 bug 断言 + 反向注入回测（negative_regression） | 189 项，123+ 条注入 |
 | `package_audit` | 发布包确定性体检（源码树 + 解压后 zip） | 15 + 12 项 |
-| `build_release_regress` | 打包：白名单/体积/排除/压缩自测 | 94 项 |
+| `build_release_regress` | 打包：白名单/体积/排除/压缩自测 | 97 项 |
 | `energy_router_regress` / `energy_compare_regress` | 榜型判定 / 环境分比较器 | 37 / 21 项 |
+| `vehicle_review_regress` | 单车评价：名称解析/同级对照/缺分判未核验/硬风险降级/结论噪声 | 18 项（含 2 条反向注入） |
 | 其余专项回归 | param_score / tco_cost / power_split / derive_consistency / env_equivalence | 各自全绿 |
 
 改评分代码或品类配置后须重打指纹（`score_fingerprint --stamp <pool> --config <cfg>`）；发版须升 `SKILL.md` frontmatter version 并同步 README 开头版本号，再 `build_release.py`。断言读 `paths.src()` 真实现，不读根目录薄壳。
