@@ -174,6 +174,8 @@ def main():
     ap.add_argument("--no-anchor-pool", action="store_true",
                     help="不读全价位榜固定锚点快照，四个榜内模块改用本池现算（A/B 对照；"
                          "正常出子榜必须开锚点池，否则同车跨榜分数不一致）")
+    ap.add_argument("--anchor-pool", action="store_true",
+                    help="显式启用全价位固定锚点快照（仅供子榜；主榜出榜不得使用——主榜自池现算）")
     a = ap.parse_args()
 
     # v10.76.0：发布包零 JSON，新装包解压后 categories/ 与 data/gen/ 都不存在。
@@ -234,12 +236,13 @@ def main():
           f"{'收敛' if _best_ref_report['converged'] else '未收敛'}")
 
     # 固定锚点快照（v10.16.0）：子榜用全价位榜算好的榜内锚点，避免同车跨榜分数漂移。
-    # 全价位榜自身没配 anchor_pool（或 --no-anchor-pool）→ 四个模块仍用本池现算。
+    # 全价位主榜自身一律本池现算（--no-anchor-pool 或池无 board_scope）。
+    # v10.86.2（BUG-187）：旧守卫「池款数≥快照源池款数」在池子缩 1 款时失效，
+    # 主榜误用上月旧价口径锚点；改用 AP.should_apply（子榜池带 board_scope 才算子榜）。
     from modules.engine import anchor_pool as AP
     _anchor = None if getattr(a, "no_anchor_pool", False) else AP.load(a.category)
-    # 全价位榜自身（本池款数≥快照源池）不应用锚点——它本就是锚点来源，用快照会循环。
-    _src_n = (_anchor or {}).get("source_n")
-    if _anchor and isinstance(_src_n, int) and len(cands) >= _src_n:
+    if _anchor and not AP.should_apply(_anchor, data,
+                                       force=getattr(a, "anchor_pool", False)):
         _anchor = None
     if _anchor:
         print(f"[固定锚点] 读全价位快照：证据封顶 {len(_anchor.get('evidence_cap') or {})} 维 / "

@@ -207,6 +207,7 @@ CASES = [
     ("BUG-184", "三电三组名义权重仅作披露不改变总分+有快充时高压平台标0分「不计分」却仍进逐项中位锚致15款集体误扣-0.2:rule_parts按文案过滤不计分占位项+三组按55/20/25逐车归一化加权融合进三电规则增量(缺组不扣分不稀释)+报告/HTML/SKILL口径同源", "v10.84.0"),
     ("BUG-185", "MG07评分配置锚610激光雷达版12.69(83.6分)系统性低估逐配置最高分845激光雷达版14.99(87.2分/宁德91kWh/800V):score_trim_overrides唯一可写裁决源显式切换+候选池/配置库/权威种子/事实库/报告HTML五处同源", "v10.85.0"),
     ("BUG-186", "全量评分配置未锚逐配置最高分(28款19款错配):apply_best_score_refs统一改锚最高分+delta固定锚入池人工基准消除循环振荡+性价比delta对称分母+五处同源与幂等", "v10.86.0"),
+    ("BUG-187", "主榜误读上月固定锚点快照(池缩1款触发池款数猜主榜失效):旧价口径档中位0.710套到新价池0.595致全池value压0.4-0.6(MG07 7.31→7.76);改should_apply子榜须board_scope+主榜本池现算+--anchor-pool显式开关", "v10.86.2"),
 ]
 
 
@@ -6832,6 +6833,59 @@ def t186():
             "固定入池delta基准消除循环/五处同源/幂等/反对称/管线接入")
 
 
+def t187():
+    """BUG-187：主榜误读上月固定锚点快照（v10.86.2）。
+
+    用户质疑「MG07 性价比这么低，是不是有问题」。复盘：性价比链路本身没坏
+    （pf 8.211 档内第 2 高、价 14.99 档内最贵、ppw 0.548、档中位/公式复算一致），
+    真问题是主榜被当成子榜读了 202611 的固定锚点快照（29 款、v10.86 改锚前的
+    低价口径：≤15万档中位 0.710），而 202612 主榜池去掉停售的秦L EV 后只有
+    28 款 → 旧守卫「池款数≥快照源池款数(29)」不成立，整榜套用旧锚：value 档
+    中位 0.710 vs 本池实际 0.595，全池性价比被系统性压低 0.4–0.6（MG07 7.31
+    应为 7.76；阿维塔06T/阿尔法S5 名次被压低）。修法：主榜不读快照——只有带
+    board_scope 的子榜候选池（或显式 --anchor-pool）才应用锚点。
+    """
+    import statistics
+    from modules.engine import anchor_pool as AP
+
+    snap = AP.load("car_midsedan_allprice")
+    assert snap and snap.get("value_bins") and snap.get("source_n"), "轿车锚点快照缺失"
+    main_pool = {"candidates": [{"model": "x"}] * 28}
+    sub_pool = {"board_scope": "12–18万", "candidates": [{"model": "x"}] * 11}
+    assert AP.should_apply(snap, main_pool) is False, "主榜池（无 board_scope）不得读旧锚点"
+    assert AP.should_apply(snap, sub_pool) is True, "子榜池（带 board_scope）应读锚点"
+    assert AP.should_apply(snap, main_pool, force=True) is True, "--anchor-pool 显式开关失效"
+    assert AP.should_apply(None, sub_pool) is False
+    # 子榜池惯例：u18 池带 board_scope；主榜池不带
+    up = json.load(open(os.path.join(HERE, "runs", "midsuv_bev_u18_pool_202611.json"),
+                        encoding="utf-8"))
+    assert up.get("board_scope"), "子榜池缺 board_scope，子榜将丢锚点"
+    mp = json.load(open(os.path.join(HERE, "runs", "midsedan_bev_pool_202611.json"),
+                        encoding="utf-8"))
+    assert not mp.get("board_scope"), "主榜池不应带 board_scope"
+
+    ps = _read("modules/board/pipeline.py")
+    assert "AP.should_apply(_anchor, data" in ps and '"--anchor-pool"' in ps, "pipeline 未接新守卫"
+    assert "len(cands) >= _src_n" not in ps, "旧「池款数猜主榜」守卫未移除"
+
+    s = json.load(open(os.path.join(HERE, "runs", "midsedan_bev_202612_final", "summary.json"),
+                       encoding="utf-8"))
+    vr = s["value_residual"]
+    assert vr.get("source") == "pool_fit", f"主榜仍读旧锚点快照: {vr.get('source')}"
+    assert (s.get("anchor_pool") or {}).get("enabled") is False, "主榜 anchor_pool 应关闭"
+    det = {d["model"]: d for d in vr["detail"]}
+    mg = det["MG 07 纯电"]
+    same_bin = [d["ppw"] for d in vr["detail"] if d["bin"] == mg["bin"]]
+    anchor = vr["bins"][mg["bin"]]
+    assert abs(anchor - round(statistics.median(same_bin), 6)) < 1e-9, "档锚≠本池 ppw 中位"
+    assert abs(mg["ppw"] - round(mg["pf"] / 14.99, 6)) < 1e-3, "MG07 ppw 分母非评分配置价"
+    exp = 8 + max(-1.5, min(1.5, (mg["ppw"] / anchor - 1) * 3))
+    got = next(x["after"] for x in vr["applied"] if x["model"] == "MG 07 纯电")
+    assert abs(got - exp) < 0.02 and got >= 7.7, f"MG07 value 未回归本池口径: {got} vs {exp}"
+    return (f"主榜锚点改本池现算({vr['source']})：主榜池不读快照/子榜 board_scope 才读/"
+            f"MG07 value {got}（pf 8.211 档内第2高、价 14.99 档内最贵）/u18 池带 board_scope")
+
+
 def t167():
     """BUG-167：插补标记只做了主榜总分构成（v10.74.6）。
 
@@ -7475,7 +7529,7 @@ def t146():
 
 
 TESTS = [t001, t002, t003, t004, t005, t006, t007, t008,
-         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185, t186]
+         t009, t010, t011, t012, t013, t014, t015, t016, t017, t018, t019, t020, t021, t022, t023, t024, t025, t026, t027, t028, t029, t030, t031, t032, t033, t034, t035, t036, t037, t038, t039, t040, t041, t042, t043, t044, t045, t046, t047, t048, t049, t050, t051, t052, t053, t054, t055, t056, t057, t058, t059, t060, t061, t062, t063, t064, t065, t066, t067, t068, t069, t070, t071, t072, t073, t074, t075, t076, t077, t078, t079, t080, t081, t082, t083, t084, t085, t086, t087, t088, t089, t090, t091, t092, t093, t094, t095, t096, t097, t098, t099, t100, t101, t102, t103, t104, t105, t106, t107, t108, t109, t110, t111, t112, t113, t114, t116, t118, t119, t120, t121, t122, t123, t124, t125, t126, t127, t128, t129, t130, t131, t132, t133, t134, t135, t136, t137, t138, t139, t140, t141, t142, t143, t144, t145, t146, t147, t148, t149, t150, t151, t152, t153, t154, t155, t156, t157, t158, t159, t160, t161, t162, t163, t164, t165, t166, t167, t168, t169, t170, t171, t172, t173, t174, t175, t176, t177, t178, t179, t180, t181, t182, t183, t184, t185, t186, t187]
 
 
 def run():

@@ -149,6 +149,31 @@ def extract(summary: dict) -> dict | None:
     return snap
 
 
+def should_apply(anchor: dict | None, data: dict | None, *,
+                 force: bool = False) -> bool:
+    """主榜/子榜裁决：锚点快照只给「子榜候选池」用，主榜一律不读旧快照。
+
+    v10.86.2（BUG-187）：旧守卫用「当前池款数 ≥ 快照源池款数」判断主榜，快照
+    源池数取的是上月 `in`（29，含过滤前），而本月主榜池去掉一台停售车后只有
+    28 款 → 28<29 被误判成子榜，整榜套用了上月**旧评分配置价口径**的锚点
+    （value 档中位 0.710 vs 本月自池 0.595），全池性价比被系统性压低 0.4–0.6
+    （MG07 7.31→7.76、阿维塔06T/阿尔法S5 分位移位）。现改用显式声明：
+      · 子榜池 JSON 必须带 `board_scope`（生成子榜池时写入，如 u18 池）；
+      · 或命令行显式 --anchor-pool（force=True）。
+    主榜池不带 board_scope → 永远本池现算；子榜仍能跨榜同分。
+    """
+    if not anchor:
+        return False
+    if force:
+        return True
+    if not isinstance(data, dict) or not data.get("board_scope"):
+        return False
+    src_n = anchor.get("source_n")
+    if isinstance(src_n, int) and len(data.get("candidates") or []) >= src_n:
+        return False
+    return True
+
+
 def load(category: str, override: str | None = None) -> dict | None:
     """从配置读取全价位 summary.json 路径，提取固定锚点。"""
     cfg_path = str(paths.cat(f"{category}.json"))
@@ -175,6 +200,13 @@ def load(category: str, override: str | None = None) -> dict | None:
 def selftest() -> int:
     s = load("car_midsuv_bev")
     assert s is not None, "全价位锚点快照加载失败"
+    # BUG-187：主榜不读旧快照、子榜（带 board_scope）才读
+    main_pool = {"candidates": [{"model": "a"}] * 30}
+    sub_pool = {"board_scope": "12–18万", "candidates": [{"model": "a"}] * 11}
+    assert not should_apply(s, main_pool), "主榜池（无 board_scope）不得读锚点快照"
+    assert should_apply(s, sub_pool), "子榜池（带 board_scope）应读锚点快照"
+    assert should_apply(s, main_pool, force=True), "显式 --anchor-pool 应强制启用"
+    assert not should_apply(None, sub_pool), "无锚点应返回 False"
     assert "safety" in s["evidence_cap"] and "adas" in s["evidence_cap"], "证据封顶锚缺失"
     assert abs(s["evidence_cap"]["adas"]["capped"] - 8.54) < 1e-9, "adas 锚点值错误"
     assert s["range_median"] is not None and abs(s["range_median"] - 0.499) < 1e-9, "达成率中位错误"
